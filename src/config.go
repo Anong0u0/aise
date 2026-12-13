@@ -17,6 +17,7 @@ type config struct {
 	Folders map[string][]string `json:"folders"`
 	Title   string              `json:"title"`
 	Sky     string              `json:"sky"`
+	Focus   string              `json:"focus"`
 	Keys    keymap              `json:"keys"`
 	Hints   *[]string           `json:"hints"` // nil 是預設，[] 是全部隱藏
 }

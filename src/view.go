@@ -180,6 +180,7 @@ func (d *desk) paintBody(f *frame) {
 			d.paintBar(f, x, onPast)
 		}
 		d.paintBar(f, f.list, onList)
+		d.paintFocus(f)
 	}
 	d.paintBeats()
 	d.canvas.fill(d.h-2, 0, d.w, nightColor)
@@ -221,7 +222,7 @@ func (d *desk) arrive(y int) float64 {
 // paintHead 是欄名那三列：上下各空一列，每欄一致。y 是從天空下面第幾列開始，on 是正在看這一欄
 func (d *desk) paintHead(f *frame, y, x, w int, k float64, l line, on bool) {
 	base := d.sky.rows + y
-	b := brush{bg: f.shade(y+1, 1), alpha: 1, on: on}
+	b := brush{bg: f.shade(y+1, 1), alpha: 1, on: on && !d.focusActive(f)}
 	if b.on {
 		b.bg = mix(b.bg, f.accent, .24)
 	}
@@ -286,12 +287,17 @@ func (d *desk) paintScroll(f *frame, x int, s *scrollbar) {
 }
 
 func (d *desk) paintLines(f *frame, x, w int, k float64, ls []line) {
+	deferFade := d.focusActive(f)
 	for y := range f.rows {
 		var l line
 		if y < len(ls) {
 			l = ls[y]
 		}
-		d.pane(f, d.sky.rows+3+y, x, w, l, brush{bg: f.shade(y+3, k), alpha: d.arrive(y)})
+		alpha := 1.
+		if !deferFade {
+			alpha = d.arrive(y)
+		}
+		d.pane(f, d.sky.rows+3+y, x, w, l, brush{bg: f.shade(y+3, k), alpha: alpha})
 	}
 }
 

@@ -25,6 +25,7 @@ aise --version        版本
   "folders": {"claude": ["~/work/claude"]}  claude、codex 另外放對話的資料夾；~/.claude-工作 這類慣用的位置會自己找
   "title": "small"                         天空上不放大字
   "sky": "now"                             頂欄時間照現在走
+  "focus": "beam"                          焦點效果：off 關、soft 柔光（預設）、beam 光束
   "keys": {"name": "m"}                    改過的按鍵
   "hints": ["find", "name", "quit"]        底列要顯示的提示與順序，[] 是全部隱藏`,
 		`aise                     AI sessions at a glance: claude, codex, agy, plus omp, copilot, opencode, qwen,
@@ -40,6 +41,7 @@ Config file ~/.config/aise/config.json, every key is optional:
   "folders": {"claude": ["~/work/claude"]}  more claude or codex data folders; usual ones like ~/.claude-work are found for you
   "title": "small"                         no large title in the sky
   "sky": "now"                             header clock follows current local time
+  "focus": "beam"                          focus light: off, soft (default), or beam
   "keys": {"name": "m"}                    keys you changed
   "hints": ["find", "name", "quit"]        footer hints to show and their order; [] hides all`)
 }

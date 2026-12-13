@@ -297,7 +297,7 @@ func (d *desk) paintList(f *frame) {
 			}
 		}
 	}
-	nothing := d.nothing(f.list - 2*pad)
+	nothing, deferFade := d.nothing(f.list-2*pad), d.focusActive(f)
 	for y := range rows {
 		var e entry
 		var l line
@@ -344,7 +344,11 @@ func (d *desk) paintList(f *frame) {
 		if d.t < 1.2 {
 			arrive = d.arrive(y)
 		}
-		d.pane(f, row, 0, f.list, l, brush{bg: bg, alpha: arrive, on: on, find: e.c != nil})
+		alpha := arrive
+		if deferFade {
+			alpha = 1
+		}
+		d.pane(f, row, 0, f.list, l, brush{bg: bg, alpha: alpha, on: on, find: e.c != nil})
 		if e.c != nil && !e.quote && e.c.s.Running && arrive == 1 {
 			d.beats = append(d.beats, beat{row, pad, bg})
 		}
