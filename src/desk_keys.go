@@ -28,7 +28,8 @@ type (
 		changed bool
 		err     error
 	}
-	leaveMsg struct {
+	relocatedMsg struct{ key, was, at string }
+	leaveMsg     struct {
 		cmd  *exec.Cmd
 		back func(error) tea.Msg
 	}
@@ -115,6 +116,11 @@ func (d *desk) handle(msg tea.Msg) tea.Cmd {
 			}
 		}
 		return d.fetch()
+	case relocatedMsg:
+		if msg.at != "" && d.mode == placing && d.target.Key() == msg.key && d.field.Value() == msg.was { // 改過就不動
+			d.field.SetValue(shortPath(msg.at))
+			d.dirty = true
+		}
 	case leaveMsg:
 		return tea.ExecProcess(msg.cmd, msg.back)
 	case resumedMsg:
@@ -204,7 +210,7 @@ func (d *desk) press(key string, k tea.KeyPressMsg) tea.Cmd {
 		return d.fetch()
 	}
 	switch d.mode {
-	case finding, naming:
+	case finding, naming, placing:
 		return d.typing(key, k)
 	case atHelp:
 		switch key {
@@ -525,7 +531,7 @@ func (d *desk) startFinding() {
 // stopFinding 不再打字，結果留著
 func (d *desk) stopFinding() { d.swap(func() { d.mode = atList }) }
 
-// typing 是打字找、命名。找的時候上下鍵、翻頁鍵結束打字，直接換一段
+// typing 是打字找、命名、填資料夾。找的時候上下鍵、翻頁鍵結束打字，直接換一段
 func (d *desk) typing(key string, k tea.KeyPressMsg) tea.Cmd {
 	switch key {
 	case "esc":
@@ -543,6 +549,8 @@ func (d *desk) typing(key string, k tea.KeyPressMsg) tea.Cmd {
 		switch d.mode {
 		case naming:
 			return d.named()
+		case placing:
+			return d.placed()
 		}
 		d.stopFinding()
 	case "up", "down", "pgup", "pgdown":

@@ -53,9 +53,10 @@ const (
 	atHelp
 	finding
 	naming
+	placing // 資料夾不在了，打字填要在哪裡接續
 )
 
-func (m deskMode) typing() bool { return m == finding || m == naming }
+func (m deskMode) typing() bool { return m == finding || m == naming || m == placing }
 
 // paged 是右邊換成全部按鍵
 func (m deskMode) paged() bool {

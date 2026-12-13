@@ -62,6 +62,15 @@ func TestPrepareCmdBatchEscaping(t *testing.T) {
 	}
 }
 
+// 離線 UNC 根路徑不觸發 slice panic
+func TestNearbyWindowsUNCRoot(t *testing.T) {
+	e := newEnv(t)
+	d := newDesk(e.hub)
+	if at, rest := d.nearby(`\\nonexistent-host\share`); at != e.home || rest != "" {
+		t.Fatalf("nearby UNC root = (%q, %q)", at, rest)
+	}
+}
+
 // Windows 環境變數與 Codex cwd 大小寫無關
 func TestWindowsCaseInsensitiveEnvAndRunning(t *testing.T) {
 	t.Setenv("codex_home", `C:\old`)

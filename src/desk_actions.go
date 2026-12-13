@@ -1,9 +1,13 @@
 package src
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -146,7 +150,7 @@ func (d *desk) deleted(msg deletedMsg) tea.Cmd {
 	}
 	if d.target.Key() == msg.s.Key() {
 		d.askYes = false
-		if d.todo = 0; d.mode == naming {
+		if d.todo = 0; d.mode == naming || d.mode == placing {
 			d.mode = atList
 		}
 	}
@@ -165,13 +169,112 @@ func (d *desk) quit() tea.Cmd {
 	return tea.Quit
 }
 
-// open 接續選中的那段
+// open 接續選中的那段；資料夾不在了先問要在哪裡
 func (d *desk) open() tea.Cmd {
 	s := d.cur.s
 	if d.deleting[s.Key()] {
 		d.note = tr("這段正在刪除", "This session is being deleted")
 		return nil
 	}
+	if s.Cwd == "" {
+		return d.start(s)
+	}
+	st, err := os.Stat(s.Cwd)
+	if err != nil && !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTDIR) {
+		d.note = fmt.Sprintf(tr("無法讀取目錄：%v", "Cannot access folder: %v"), err)
+		return nil
+	}
+	if err != nil || !st.IsDir() {
+		d.mode, d.target = placing, s
+		at, rest := d.nearby(s.Cwd)
+		d.field.SetValue(shortPath(at))
+		if rest == "" {
+			return nil
+		}
+		return func() tea.Msg { return relocatedMsg{s.Key(), shortPath(at), relocated(at, rest)} }
+	}
+	return d.start(s)
+}
+
+// nearby 猜不在了的資料夾搬去哪裡。搬走的是最上面不在了的那一層：別段對話用過的同名資料夾只有一個就是它，
+// 不然是最近還在的上層。rest 是那個上層底下不在了的那一截，交給 relocated 再找
+func (d *desk) nearby(gone string) (at, rest string) {
+	gone = filepath.Clean(gone)
+	at = filepath.Dir(gone)
+	for !isDir(at) && at != filepath.Dir(at) {
+		at = filepath.Dir(at)
+	}
+	prefix := strings.TrimSuffix(at, string(filepath.Separator))
+	if !filepath.IsAbs(gone) || at == gone || len(gone) <= len(prefix)+1 || !strings.HasPrefix(gone, prefix) {
+		return d.hub.home, ""
+	}
+	rest = gone[len(prefix):]
+	if p := namesake(d.hub.Sessions, gone, rest); p != "" {
+		return p, ""
+	}
+	if at == filepath.Dir(at) {
+		return d.hub.home, ""
+	}
+	return at, rest
+}
+
+// namesake 是對話用過的資料夾裡，唯一和 rest 第一層同名、底下幾層也還在的
+func namesake(ss []Session, gone, rest string) string {
+	if len(rest) <= 1 {
+		return ""
+	}
+	moved, sub := rest, ""
+	if i := strings.IndexByte(rest[1:], filepath.Separator); i >= 0 {
+		moved, sub = rest[:i+1], rest[i+1:]
+	}
+	found := ""
+	tried := map[string]bool{gone: true} // 同一個資料夾常有很多段對話，只查一次
+	for i := range ss {
+		p := ss[i].Cwd
+		if strings.HasSuffix(p, moved) {
+			p += sub
+		} else if sub == "" || !strings.HasSuffix(p, rest) {
+			continue
+		}
+		if tried[p] {
+			continue
+		}
+		if tried[p] = true; isDir(p) {
+			if found != "" {
+				return ""
+			}
+			found = p
+		}
+	}
+	return found
+}
+
+// relocated 找 up 底下的 rest 是不是收進了 up 往下一層的某個資料夾。資料夾可能很多，在背景跑
+func relocated(up, rest string) string {
+	found := ""
+	es, _ := os.ReadDir(up)
+	for _, e := range es {
+		if p := filepath.Join(up, e.Name()) + rest; !e.Type().IsRegular() && isDir(p) {
+			if found != "" {
+				return ""
+			}
+			found = p
+		}
+	}
+	return found
+}
+
+// place 是打字框裡的資料夾
+func (d *desk) place() string {
+	return untilde(d.hub.home, strings.TrimSpace(d.field.Value()))
+}
+
+func (d *desk) placed() tea.Cmd {
+	s := d.target
+	if s.Cwd = d.place(); !isDir(s.Cwd) {
+		return nil
+	}
+	d.mode = atList
 	return d.start(s)
 }
 

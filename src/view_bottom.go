@@ -43,19 +43,32 @@ func (d *desk) describe(s Session, name string, n int) []line {
 }
 
 func (d *desk) boxed() bool {
-	return d.todo != 0 || d.mode == naming
+	return d.todo != 0 || d.mode == naming || d.mode == placing
 }
 
-// paintForm 是命名的小視窗
+// paintForm 是要打字的小視窗：命名、換資料夾
 func (d *desk) paintForm(f *frame) {
 	w := min(d.w-4, 76)
 	n := w - 2 - 2*pad
-	ls := append([]line{nil, {{text: tr("命名這段對話", "Name this session"), ink: inkTitle, bold: true}}, nil}, d.describe(d.target, "", n)...)
+	title, yes := "", tr("存", "save")
+	var which []line
+	switch d.mode {
+	case naming:
+		title = tr("命名這段對話", "Name this session")
+		which = append(d.describe(d.target, "", n), nil)
+	case placing:
+		title, yes = tr("資料夾不在了，要在哪裡接續？", "The folder is gone. Resume where?"), tr("接續", "resume")
+		which = append(d.describe(d.target, d.hub.DisplayName(d.target), n), nil)
+	}
+	ls := append([]line{nil, {{text: title, ink: inkTitle, bold: true}}, nil}, which...)
 	cancel := run{text: tr("Esc 取消", "Esc cancel"), ink: inkDim, key: "esc"}
 	d.room = n
 	typed, _ := d.field.view(n)
-	enter := run{text: "Enter " + tr("存", "save"), ink: inkMain, key: "enter"}
-	ls = append(ls, nil, line{{text: padRight(typed, n), ink: inkMain, bold: true, key: onField}}, nil, line{enter, {text: "     "}, cancel}, nil)
+	enter := run{text: "Enter " + yes, ink: inkMain, key: "enter"}
+	if d.mode == placing && !isDir(d.place()) {
+		enter = run{text: tr("沒有這個資料夾", "No such folder"), ink: inkAsk}
+	}
+	ls = append(ls, line{{text: padRight(typed, n), ink: inkMain, bold: true, key: onField}}, nil, line{enter, {text: "     "}, cancel}, nil)
 	d.paintBox(f, w, f.accent, ls)
 }
 

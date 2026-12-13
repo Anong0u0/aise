@@ -288,6 +288,69 @@ func TestAskModalKeys(t *testing.T) {
 	}
 }
 
+// 資料夾刪掉或搬走的對話，按 Enter 先問要在哪裡接續
+func TestFolderGone(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("HOME", e.home) // 家目錄底下的會寫成 ~，各平台的暫存資料夾不一定在家目錄底下，固定成在
+	t.Setenv("USERPROFILE", e.home)
+	gone := func(sid, cwd string) {
+		writeJSONL(t, filepath.Join(e.home, ".claude/projects/-x", sid+".jsonl"), m{"type": "user", "entrypoint": "cli", "cwd": cwd, "message": m{"content": "x"}})
+		must(t, e.hub.SetName("claude:"+sid, sid))
+	}
+	moved := filepath.Join(e.home, "new/proj2")
+	grouped := filepath.Join(e.cwd, "group/proj3") // 同一層的資料夾收進分類裡，還沒有對話在新位置
+	must(t, os.MkdirAll(filepath.Join(moved, "sub"), 0o755))
+	must(t, os.MkdirAll(grouped, 0o755))
+	must(t, os.MkdirAll(filepath.Join(e.home, "old"), 0o755))
+	other := filepath.Join(e.home, "other/sub") // 別的專案裡剛好也叫 sub
+	must(t, os.MkdirAll(other, 0o755))
+	gone("other", other)
+	gone("here", moved)
+	gone("moved", filepath.Join(e.home, "old/proj2"))
+	gone("movedsub", filepath.Join(e.home, "old/proj2/sub"))
+	gone("grouped", filepath.Join(e.cwd, "proj3"))
+	gone("deleted", filepath.Join(e.cwd, "a/b"))
+	d := newDesk(e.hub)
+	d.resize(120, 40)
+	var found tea.Msg // 背景找到的
+	ask := func(sid string) string {
+		d.choose(d.convos[slices.IndexFunc(d.convos, func(c *convo) bool { return c.s.ID == sid })])
+		cmd := press(d, "enter")
+		if d.mode != placing {
+			t.Fatalf("%s 沒有問要在哪裡接續", sid)
+		}
+		if cmd != nil {
+			found = cmd()
+			d.Update(found)
+		}
+		return d.field.Value()
+	}
+	for sid, want := range map[string]string{"moved": moved, "movedsub": filepath.Join(moved, "sub"), "grouped": grouped} {
+		if at := ask(sid); at != shortPath(want) {
+			t.Errorf("%s 填了 %s，要 %s", sid, at, shortPath(want))
+		}
+		if cmd := press(d, "/", "enter"); cmd == nil || d.mode != atList { // 尾端多打斜線也一樣
+			t.Errorf("%s 沒有接續", sid)
+		}
+		d.Update(resumedMsg{key: "claude:" + sid}) // 接續完回到清單
+	}
+	ask("grouped")
+	d.field.SetValue("~/mine")
+	if d.Update(found); d.field.Value() != "~/mine" {
+		t.Errorf("已經改過的被換成 %s", d.field.Value())
+	}
+	press(d, "esc")
+	if at := ask("deleted"); at != shortPath(e.cwd) {
+		t.Errorf("刪掉的填了 %s", at)
+	}
+	if cmd := press(d, "x", "enter"); cmd != nil || d.mode != placing || !strings.Contains(screen(d), "沒有這個資料夾") {
+		t.Error("填錯的資料夾也接續了")
+	}
+	if cmd := press(d, "backspace", "enter"); cmd == nil || d.mode != atList {
+		t.Error("填好了沒有接續")
+	}
+}
+
 // 背景刪除做完時，正在對另一段命名或忽略的不受影響；正在改同一段的就收掉
 func TestDeleteInBackground(t *testing.T) {
 	for _, action := range []string{"n", "I", "同一段"} {
@@ -448,6 +511,13 @@ func TestQuestionEnglish(t *testing.T) {
 		if got := question(reply); got != want {
 			t.Errorf("%q → %q", reply, got)
 		}
+	}
+}
+
+// 每種視窗大小、每個畫面，每一列都要剛好和視窗一樣寬，否則終端機會折行或留下殘影
+func TestDeskFits(t *testing.T) {
+	for _, english = range []bool{true, false} { // 最後留在中文，其他測試比對的是中文
+		deskFits(t)
 	}
 }
 
@@ -703,6 +773,14 @@ func TestReleaseTUIRegressions(t *testing.T) {
 	d.Update(tea.MouseReleaseMsg(tea.Mouse{X: helpSpot.x0, Y: helpSpot.y0, Button: tea.MouseLeft}))
 	if d.mode != atList {
 		t.Fatalf("too-small window triggered spot: mode=%v", d.mode)
+	}
+
+	// nearby/namesake 不在相對路徑或空 rest 上 panic
+	if at, rest := d.nearby("x"); at != d.hub.home || rest != "" {
+		t.Fatalf("nearby(\"x\") = (%q, %q)", at, rest)
+	}
+	if got := namesake(nil, `\\server\share`, ""); got != "" {
+		t.Fatalf("namesake empty rest = %q", got)
 	}
 
 	// 全部按鍵在 80 欄中英文完整折行不截斷
