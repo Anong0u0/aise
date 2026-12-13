@@ -1,0 +1,274 @@
+package src
+
+import (
+	"fmt"
+	"math"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+// beat 是一個會呼吸的點，代表那段還開著
+type beat struct {
+	y, x int
+	bg   rgb
+}
+
+func (d *desk) resize(w, h int) {
+	d.w, d.h = w, h
+	d.canvas = newCanvas(w, h)
+	if d.sky.rows = 8; h < 36 || d.hub.conf.Title == "small" {
+		d.sky.rows = 3 // 矮視窗：大字換成一般字
+	}
+	_, talk, past := d.widths()
+	if past == 0 {
+		d.tops[onPast].peek = false
+		if d.focus == onPast {
+			d.focus = onTalk
+		}
+	}
+	if talk == 0 {
+		d.tops[onTalk].peek = false
+	}
+	d.heads, d.pages, d.dirty = map[string]headline{}, [4]page{}, true
+}
+
+const minWidth, minHeight = 40, 12
+
+func (d *desk) View() tea.View {
+	v := tea.NewView("")
+	if d.w > 0 {
+		v = tea.NewView(strings.Join(d.draw(), "\n"))
+	}
+	v.AltScreen, v.ReportFocus = true, true
+	if d.mode.typing() && d.w >= minWidth && d.h >= minHeight { // 用真的游標，輸入法的候選字才會跟著它
+		_, x := d.field.view(d.room)
+		v.Cursor = tea.NewCursor(d.fieldX+x, d.fieldY)
+		v.Cursor.Shape = tea.CursorBar
+	}
+	return v
+}
+
+// draw 畫好整個畫面，回傳每一列。天色和文字都靜下來時只重畫天空
+func (d *desk) draw() []string {
+	if d.w < minWidth || d.h < minHeight {
+		for y := range d.h {
+			d.canvas.fill(y, 0, d.w, nightColor)
+			if y == d.h/2 {
+				d.canvas.put(y, 0, d.w, trim(tr("視窗太小", "Window too small"), d.w), whiteColor, false)
+			}
+			d.canvas.encode(y)
+		}
+		return d.canvas.lines
+	}
+	h, speed := d.sun.at(d.t)
+	if math.Abs(speed) < .02 && math.Abs(h-d.sun.to) < .02 {
+		h = d.sun.to
+	}
+	f := d.light(h)
+	d.paintSky(h)
+	d.sweep(f, 0, d.sky.rows)
+	for y := range d.sky.rows {
+		d.canvas.encode(y)
+	}
+	if d.dirty || d.moving() {
+		d.dirty = d.moving() // 動完還要再畫最後一張
+		d.beats = d.beats[:0]
+		d.paintBody(f)
+		d.sweep(f, d.sky.rows, d.h)
+		for y := d.sky.rows; y < d.h; y++ {
+			d.canvas.encode(y)
+		}
+	} else {
+		d.paintBeats()
+		for _, b := range d.beats {
+			d.canvas.encode(b.y)
+		}
+	}
+	return d.canvas.lines
+}
+
+const sweepSeconds = .30
+
+func (d *desk) startSweep() {
+	d.last = d.lastReload // 重讀資料花的時間不算在動畫裡
+	d.sweepUntil = d.t + sweepSeconds
+}
+
+// 由天空掃到底列，文字留在原位。天空的半格色塊同時用了前景和背景色。
+func (d *desk) sweep(f *frame, from, to int) {
+	if d.t >= d.sweepUntil {
+		return
+	}
+	progress := 1 - (d.sweepUntil-d.t)/sweepSeconds
+	center := 1.2*progress - .1
+	for y := from; y < to; y++ {
+		dist := math.Abs((float64(y)+.5)/float64(d.h)-center) / .17
+		if dist >= 1 {
+			continue
+		}
+		alpha := .05 * (1 + math.Cos(math.Pi*dist))
+		row := d.canvas.row(y)
+		for x := range row {
+			c := &row[x]
+			c.bg = mix(c.bg, f.accent, alpha)
+			if y < d.sky.rows && (c.ch == '▄' || c.ch == '▀') {
+				c.fg = mix(c.fg, f.accent, alpha)
+			}
+		}
+	}
+}
+
+func (d *desk) paintBeats() {
+	k := math.RoundToEven((1+math.Cos(d.t*2.1))/2*8) / 8
+	for _, b := range d.beats {
+		d.canvas.put(b.y, b.x, d.w, "●", mix(b.bg, aliveColor, .35+.65*k), true)
+	}
+}
+
+func (d *desk) paintBody(f *frame) {
+	rule, ink := []rune(strings.Repeat("─", d.w)), f.ink[inkRule]
+	wide := d.mode.paged()
+	switch {
+	case wide && f.talk == 0: // 窄視窗佔滿
+		d.paintWide(f, 0, d.w)
+	case f.talk == 0 && d.focus != onList:
+		d.paintTalk(f, 0, d.w)
+	default:
+		d.paintList(f)
+		if f.talk == 0 {
+			break
+		}
+		rule[f.list] = '┴'
+		if wide {
+			d.paintBar(f, f.list, onList)
+			d.paintWide(f, f.list+1, d.w-f.list-1)
+			break
+		}
+		x := f.list + 1 + f.talk
+		d.paintTalk(f, f.list+1, f.talk)
+		if f.past > 0 {
+			rule[x] = '┴'
+			d.paintPast(f, x+1)
+			d.paintBar(f, x, onPast)
+		}
+		d.paintBar(f, f.list, onList)
+	}
+	d.paintBeats()
+	d.canvas.fill(d.h-2, 0, d.w, nightColor)
+	d.canvas.put(d.h-2, 0, d.w, string(rule), ink, false)
+	d.canvas.fill(d.h-1, 0, d.w, nightColor)
+	footer := d.footer()
+	if width := d.w - 2*pad; d.note != "" && footer.cells() > width {
+		// 窄視窗借用分隔線放提示，讓完整 ID 留在底列，不蓋住對話。
+		if lines := cut(wrap(footer, width), 2, width); len(lines) == 2 {
+			d.canvas.fill(d.h-2, 0, d.w, nightColor)
+			d.write(f, d.h-2, pad, lines[0])
+			footer = lines[1]
+		}
+	}
+	d.write(f, d.h-1, pad, footer)
+	if d.boxed() {
+		if d.todo != 0 {
+			d.paintAsk(f)
+		} else {
+			d.paintForm(f)
+		}
+	}
+}
+
+// arrive 是換段或開合之後，第 y 列亮到幾分
+func (d *desk) arrive(y int) float64 {
+	if d.t < 1.2 { // 打開時由上往下亮起來
+		return round2(max(0, min(1, (d.t-.15-float64(y)*.008)/.35)))
+	}
+	since := d.t - d.movedAt - .03
+	if d.t-d.turnedAt < .5 {
+		since = d.t - d.turnedAt
+	}
+	return round2(.42 + .58*ease((since-float64(y)*.005)/.24))
+}
+
+// paintHead 是欄名那三列：上下各空一列，每欄一致。y 是從天空下面第幾列開始，on 是正在看這一欄
+func (d *desk) paintHead(f *frame, y, x, w int, k float64, l line, on bool) {
+	base := d.sky.rows + y
+	b := brush{bg: f.shade(y+1, 1), alpha: 1, on: on}
+	if b.on {
+		b.bg = mix(b.bg, f.accent, .24)
+	}
+	d.canvas.fill(base, x, x+w, f.shade(y, 1))
+	d.pane(f, base+1, x, w, l, b)
+	d.canvas.fill(base+2, x, x+w, f.shade(y+2, k))
+}
+
+// paintBar 是兩欄之間的直線
+func (d *desk) paintBar(f *frame, x int, col column) {
+	ink := mix(nightColor, f.accent, .34)
+	head := 1 // 到欄名為止亮一點，和旁邊那欄一樣
+	if col == onList {
+		head += findRows
+	}
+	for y := range f.rows + 3 {
+		k := 1.
+		if y > head {
+			k = .8
+		}
+		d.canvas.fill(d.sky.rows+y, x, x+1, f.shade(y, k))
+		d.canvas.put(d.sky.rows+y, x, d.w, "│", ink, false)
+	}
+}
+
+// scrollbar 是一條捲軸：all 列裡看得到 rows 列，從第 top 列開始
+type scrollbar struct {
+	y, rows, all, top int
+}
+
+// thumb 是捲軸上那一塊從第幾列開始、有幾列高
+func (s *scrollbar) thumb() (from, n int) {
+	n = max(1, s.rows*s.rows/s.all)
+	return int(math.Round(float64((s.rows-n)*s.top) / float64(s.all-s.rows))), n
+}
+
+// paintScroll 畫在欄邊的留白裡，放得下就不畫
+func (d *desk) paintScroll(f *frame, x int, s *scrollbar) {
+	if s.all <= s.rows {
+		return
+	}
+	s.top = max(0, min(s.top, s.all-s.rows))
+	from, n := s.thumb()
+	for y := range s.rows {
+		ink := mix(nightColor, f.accent, .16)
+		if y >= from && y < from+n {
+			ink = mix(nightColor, f.accent, .55)
+		}
+		d.canvas.put(s.y+y, x, x+1, "▐", ink, false)
+	}
+}
+
+func (d *desk) paintLines(f *frame, x, w int, k float64, ls []line) {
+	for y := range f.rows {
+		var l line
+		if y < len(ls) {
+			l = ls[y]
+		}
+		d.pane(f, d.sky.rows+3+y, x, w, l, brush{bg: f.shade(y+3, k), alpha: d.arrive(y)})
+	}
+}
+
+// between 是欄名：左邊一段字、右邊一段字，中間拉線
+func between(a, b string, w int) line {
+	return line{{text: a + " ", ink: inkTitle, bold: true}, {text: strings.Repeat("─", max(0, w-cells(a)-cells(b)-2)), ink: inkRule}, {text: " " + b, ink: inkDim}}
+}
+
+// paintWide 畫佔掉右邊整塊的內容：全部按鍵
+func (d *desk) paintWide(f *frame, x, w int) {
+	name, ls := tr("全部按鍵", "All keys"), d.helpLines(w-2*pad)
+	d.scroll = max(0, min(d.scroll, len(ls)-f.rows))
+	pos := ""
+	if len(ls) > f.rows {
+		pos = fmt.Sprintf(tr("%d–%d / %d 行", "%d–%d / %d lines"), d.scroll+1, min(len(ls), d.scroll+f.rows), len(ls))
+	}
+	d.paintHead(f, 0, x, w, 1, between(name, pos, w-2*pad), false)
+	d.paintLines(f, x, w, 1, ls[d.scroll:])
+	d.paintScroll(f, x+w-1, &scrollbar{y: d.sky.rows + 3, rows: f.rows, all: len(ls), top: d.scroll})
+}

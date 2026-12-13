@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 func lockFile(f *os.File) error { return syscall.Flock(int(f.Fd()), syscall.LOCK_EX) }
@@ -18,6 +20,8 @@ func lockHeld(f *os.File) bool {
 
 // localPath 是 file:// 網址裡的路徑
 func localPath(p string) string { return p }
+
+func display() []tea.ProgramOption { return nil }
 
 func systemLang() string {
 	return cmp.Or(os.Getenv("LC_ALL"), os.Getenv("LC_MESSAGES"), os.Getenv("LANG"))

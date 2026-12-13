@@ -10,6 +10,73 @@ import (
 	"time"
 )
 
+// 一個帳號一個資料夾：慣用的位置自己找到，接續、刪除、執行中、說過的話都照各自的資料夾
+func TestClaudeFolders(t *testing.T) {
+	e := newEnv(t)
+	write := func(dir, sid string) string {
+		p := filepath.Join(e.home, dir, "projects/-proj", sid+".jsonl")
+		writeJSONL(t, p, m{"type": "user", "cwd": e.cwd, "entrypoint": "cli", "message": m{"content": sid}})
+		writeJSONL(t, filepath.Join(e.home, dir, "history.jsonl"), m{"sessionId": sid, "timestamp": 1796000000000, "display": "說 " + sid})
+		return p
+	}
+	ids := map[string]string{ // id 要像真的才刪得掉
+		".claude": "00000000-0000-0000-0000-000000000001", ".claude-work": "00000000-0000-0000-0000-000000000002",
+		".claude2": "00000000-0000-0000-0000-000000000003", ".claude-profiles/a": "00000000-0000-0000-0000-000000000004",
+		".config/claude-b": "00000000-0000-0000-0000-000000000005", "work/c": "00000000-0000-0000-0000-000000000006",
+		".claude-profiles/baker": "00000000-0000-0000-0000-000000000007",
+	}
+	for dir, sid := range ids {
+		write(dir, sid)
+	}
+	for _, dir := range []string{".claude.bak", ".claude-backup", ".claude_old", ".claude-profiles/backup", ".claude-profiles/OLD-1"} {
+		write(dir, ids[".claude"])
+		write(dir, "00000000-0000-0000-0000-000000000009")
+	}
+	os.Symlink(filepath.Join(e.home, ".claude-work"), filepath.Join(e.home, ".claude-z")) // Windows 不一定能建，那就不測這項
+	writeJSONL(t, configPath(e.home), m{"folders": m{"claude": []string{filepath.Join(e.home, "work/c") + string(filepath.Separator)}}})
+	writeJSONL(t, filepath.Join(e.home, ".claude-work/sessions/1.json"), m{"pid": os.Getpid(), "sessionId": ids[".claude-work"]})
+
+	h := NewHub(e.home)
+	d := newDesk(h)
+	press(d, "u")
+	if len(h.Sessions) != len(ids) {
+		t.Fatalf("列出 %d 段：%+v", len(h.Sessions), h.Sessions)
+	}
+	got := byID(h.Sessions)
+	for dir, sid := range ids {
+		s, want := got[sid], claudeEnv+"="+filepath.Join(e.home, dir)
+		if dir == ".claude" {
+			want = ""
+		}
+		if s.Env != want || s.Running != (dir == ".claude-work") {
+			t.Errorf("%s = %+v", dir, s)
+		}
+		if said := d.talks.said(s); len(said) != 1 || said[0].text != "說 "+sid {
+			t.Errorf("%s 說過 %v", dir, said)
+		}
+	}
+	work := got[ids[".claude-profiles/a"]]
+	extra := filepath.Join(e.home, ".claude-profiles/a/file-history", work.ID)
+	must(t, os.MkdirAll(extra, 0o755))
+	must(t, h.remove(work))
+	if isDir(extra) || len(h.Load()) != len(ids)-1 {
+		t.Error("沒刪乾淨")
+	}
+
+	// 平常用的改成別的資料夾：預設那個要拿掉變數，不是指過去
+	t.Setenv(claudeEnv, filepath.Join(e.home, ".claude-work")+string(filepath.Separator))
+	got = byID(NewHub(e.home).Load())
+	if a, b := got[ids[".claude-work"]].Env, got[ids[".claude"]].Env; a != "" || b != claudeEnv+"=" {
+		t.Errorf("現在用的 %q，預設的 %q", a, b)
+	}
+	if env := withEnv(claudeEnv + "="); slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, claudeEnv) }) || len(env) == 0 {
+		t.Error("變數還在")
+	}
+	if env := withEnv(claudeEnv + "=/x"); env[len(env)-1] != claudeEnv+"=/x" {
+		t.Error("沒有換過去")
+	}
+}
+
 // codex 在 Windows 記的資料夾帶著 \\?\，要和程序的目錄對得起來
 func TestCodexWindowsDir(t *testing.T) {
 	e := newEnv(t)
@@ -26,6 +93,52 @@ func TestCodexWindowsDir(t *testing.T) {
 	}
 	if b := byID(e.hub.Sessions)["b"]; b.Cwd != `\\wsl\w` {
 		t.Errorf("網路資料夾 %q", b.Cwd)
+	}
+}
+
+// 開第二個帳號時常把整個資料夾複製過去，同一段就有兩份
+func TestCopiedFolder(t *testing.T) {
+	e := newEnv(t)
+	const sid = "00000000-0000-0000-0000-000000000001"
+	row := m{"type": "user", "cwd": e.cwd, "entrypoint": "cli", "message": m{"content": "x"}}
+	main := filepath.Join(e.home, ".claude/projects/-proj", sid+".jsonl")
+	work := filepath.Join(e.home, ".claude-work/projects/-proj", sid+".jsonl")
+	backup := filepath.Join(e.home, ".claude-profiles/backup/projects/-proj", sid+".jsonl")
+	writeJSONL(t, backup, row)
+	writeJSONL(t, main, row)
+	writeJSONL(t, work, row)
+	must(t, os.Chtimes(main, time.Unix(1, 0), time.Unix(1, 0))) // 複製出來的時間比較新
+	one := func() Session {
+		ss := NewHub(e.home).Load()
+		if len(ss) != 1 {
+			t.Fatalf("列出 %d 段", len(ss))
+		}
+		return ss[0]
+	}
+	if s := one(); s.Path != main || s.Env != "" {
+		t.Errorf("一樣的用了 %s（%s）", s.Path, s.Env)
+	}
+	writeJSONL(t, work, row, row)
+	s := one()
+	if s.Path != work {
+		t.Errorf("在新帳號接著聊過的用了 %s", s.Path)
+	}
+	first := m{"sessionId": sid, "timestamp": 1000, "display": "第一句"}
+	writeJSONL(t, filepath.Join(e.home, ".claude/history.jsonl"), first)
+	writeJSONL(t, filepath.Join(e.home, ".claude-work/history.jsonl"), first,
+		m{"sessionId": sid, "timestamp": 2000, "display": "換帳號後的訊息"})
+	d := newDesk(NewHub(e.home))
+	defer d.hub.Close()
+	d.search("換帳號")
+	if len(d.found) != 1 || d.found[0].when.UnixMilli() != 2000 {
+		t.Error("搜尋和時間沒有使用接續後的歷史")
+	}
+	must(t, NewHub(e.home).remove(s))
+	if _, err := os.Stat(backup); err != nil {
+		t.Error("刪除對話動到了備份", err)
+	}
+	if n := len(NewHub(e.home).Load()); n != 0 {
+		t.Errorf("刪掉後還有 %d 段", n)
 	}
 }
 

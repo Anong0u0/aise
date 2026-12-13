@@ -7,21 +7,35 @@ import (
 	"runtime/debug"
 	"strings"
 	"unicode"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 func usage() string {
-	return tr(`aise list             以 TSV 列出(工具、id、更新時間、執行中、自訂名、標題、目錄)，含自動化 session
+	return tr(`aise                  AI 對話一覽：claude、codex、agy。Enter 接續、n 命名、i 複製 ID、? 看全部按鍵
+aise list             以 TSV 列出(工具、id、更新時間、執行中、自訂名、標題、目錄)，含自動化 session
 aise --version        版本
 
 設定檔 ~/.config/aise/config.json，每一項都可以不寫：
   "lang": "zh"                             介面語言，zh 或 en，不寫就看系統語言
-  "folders": {"claude": ["~/work/claude"]}  claude、codex 另外放對話的資料夾；~/.claude-工作 這類慣用的位置會自己找`,
-		`aise list                print as TSV (tool, id, updated, running, name, title, folder), automated sessions included
+  "resume": {"claude": ["claude", "參數"]}  接續時用什麼開，一個工具一項
+  "folders": {"claude": ["~/work/claude"]}  claude、codex 另外放對話的資料夾；~/.claude-工作 這類慣用的位置會自己找
+  "title": "small"                         天空上不放大字
+  "sky": "now"                             頂欄時間照現在走
+  "keys": {"name": "m"}                    改過的按鍵
+  "hints": ["find", "name", "quit"]        底列要顯示的提示與順序，[] 是全部隱藏`,
+		`aise                     AI sessions at a glance: claude, codex and agy. Enter resumes, n names, i copies the ID, ? shows all keys
+aise list                print as TSV (tool, id, updated, running, name, title, folder), automated sessions included
 aise --version           print the version
 
 Config file ~/.config/aise/config.json, every key is optional:
   "lang": "en"                             interface language, zh or en; defaults to the system language
-  "folders": {"claude": ["~/work/claude"]}  more claude or codex data folders; usual ones like ~/.claude-work are found for you`)
+  "resume": {"claude": ["claude", "flag"]}  command used to resume, one entry per tool
+  "folders": {"claude": ["~/work/claude"]}  more claude or codex data folders; usual ones like ~/.claude-work are found for you
+  "title": "small"                         no large title in the sky
+  "sky": "now"                             header clock follows current local time
+  "keys": {"name": "m"}                    keys you changed
+  "hints": ["find", "name", "quit"]        footer hints to show and their order; [] hides all`)
 }
 
 // version 是 go install 或在打了標籤的 repo 裡編譯時，go 自己寫進去的版本
@@ -77,7 +91,13 @@ func Main() {
 	args := os.Args[1:]
 	switch {
 	case len(args) == 0:
-		fmt.Println(usage())
+		hub := openHub(home)
+		_, err := tea.NewProgram(newDesk(hub), display()...).Run()
+		hub.Close()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case wantsHelp(args):
 		fmt.Println(usage())
 	case args[0] == "list" && len(args) == 1:

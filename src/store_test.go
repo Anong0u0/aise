@@ -34,6 +34,76 @@ func TestClaudeFileReplacementAndTruncation(t *testing.T) {
 		t.Fatalf("truncated: %s", got)
 	}
 }
+func TestNamedScopeAndExternalRefresh(t *testing.T) {
+	e := newEnv(t)
+	p := filepath.Join(e.home, ".codex/state_5.sqlite")
+	execDB(t, p, "pragma journal_mode=wal", "create table threads (id text primary key,cwd,title,name,first_user_message,source,archived,updated_at,updated_at_ms,rollout_path)",
+		"insert into threads values ('x','/same','project',null,'buried token','cli',0,10,0,''),('y','/same','second',null,'first','cli',0,20,0,'')")
+	e.hub.tool("codex").(*codexTool).procs = func() []codexProc { return []codexProc{{cwd: "/same", start: time.Unix(0, 0)}} }
+	must(t, e.hub.SetName("codex:x", "named"))
+	d := newDesk(e.hub)
+	if len(d.found) != 1 || d.found[0].s.Running {
+		t.Fatal("unnamed newer thread owns running flag", listed(d))
+	}
+	press(d, "u/buried")
+	if len(d.found) != 1 || d.found[0].s.ID != "x" {
+		t.Fatal("search first user message", listed(d))
+	}
+	d.search("")
+	d.mode = atList
+	execDB(t, p, "update threads set title='external',first_user_message='changed' where id='x'", "update threads set archived=1 where id='y'")
+	press(d, "r")
+	if len(d.found) != 1 || d.found[0].s.Title != "external" || !d.found[0].s.Running {
+		t.Fatal("reload", listed(d))
+	}
+	press(d, "/changed")
+	if len(d.found) != 1 {
+		t.Fatal("updated first message missing")
+	}
+}
+
+func TestCodexSearchKeepsListSnapshotUntilReload(t *testing.T) {
+	e := newEnv(t)
+	p := filepath.Join(e.home, ".codex/state_5.sqlite")
+	execDB(t, p, "pragma journal_mode=wal", "create table threads(id text primary key,cwd,title,name,first_user_message,source,archived,updated_at,updated_at_ms,rollout_path)",
+		"insert into threads values ('top','/','top',null,'top','cli',0,30,0,''),('renamed','/','actual one','short name','actual one','cli',0,20,0,''),('archived','/','another title',null,'actual two','cli',0,10,0,'')")
+	d := newDesk(e.hub)
+	press(d, "u")
+	execDB(t, p, "update threads set name=null where id='renamed'", "update threads set archived=1 where id='archived'")
+	press(d, "/actual")
+	if len(d.found) != 2 || d.found[0].s.Title != "short name" || d.found[0].s.First != "actual one" || d.found[1].s.First != "actual two" {
+		t.Fatalf("search before reload: %+v", listed(d))
+	}
+	press(d, "enter")
+	press(d, "r")
+	if len(d.found) != 1 || d.found[0].s.ID != "renamed" || d.found[0].s.Title != "actual one" || d.found[0].s.First != "actual one" {
+		t.Fatalf("search after reload: %+v", listed(d))
+	}
+}
+
+func TestUnicodeSubstringParity(t *testing.T) {
+	for _, s := range []string{"111A", "AİKΣςß", "Ａ", "工具啟動Go", "aAaAab", "\xffb"} {
+		rs := []rune(s)
+		for i := range rs {
+			for j := i + 1; j <= len(rs); j++ {
+				for _, q := range []string{string(rs[i:j]), strings.ToUpper(string(rs[i:j])), string(rs[i:j]) + "X"} {
+					term := searchTerms(q)[0]
+					if term.contains(s) != strings.Contains(strings.ToLower(s), strings.ToLower(q)) {
+						t.Fatalf("%q in %q", q, s)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestRepeatedCaseInsensitiveTerm(t *testing.T) {
+	hay := strings.Repeat("A", 32768)
+	term := searchTerms(strings.Repeat("a", 512) + "b")[0]
+	if term.contains(hay) || !term.contains(hay+"B") {
+		t.Fatal("repeated prefix match")
+	}
+}
 
 func TestExportTitles(t *testing.T) {
 	e := newEnv(t)
@@ -51,6 +121,40 @@ func TestExportTitles(t *testing.T) {
 		if clip(s.Title, 80) != clip(full[s.ID].Title, 80) {
 			t.Fatalf("%s: %q vs %q", s.ID, s.Title, full[s.ID].Title)
 		}
+	}
+}
+
+func TestBrowseDetailAndDatabaseReplacement(t *testing.T) {
+	e := newEnv(t)
+	p := filepath.Join(e.home, ".codex/state_5.sqlite")
+	schema := "create table threads(id text primary key,cwd,title,name,first_user_message,source,archived,updated_at,updated_at_ms,rollout_path)"
+	add := func(file, first string) {
+		execDB(t, file, schema, "insert into threads values ('a','/a','one',NULL,'"+first+"','cli',0,11,0,''),('b','/b','two',NULL,'hidden 修好','cli',0,10,0,'')")
+	}
+	add(p, "first")
+	d := newDesk(e.hub)
+	press(d, "u")
+	if len(d.found) != 2 || d.found[0].s.First != "first" {
+		t.Fatal("first selection", listed(d))
+	}
+	press(d, "j")
+	if d.cur.s.First != "hidden 修好" {
+		t.Fatal("next selection", listed(d))
+	}
+	press(d, "/ 修好")
+	if len(d.found) != 1 || d.found[0].s.ID != "b" {
+		t.Fatal("search after leading space", listed(d))
+	}
+	if runtime.GOOS == "windows" {
+		return // aise 開著的資料庫，Windows 不准別人換掉
+	}
+	add(p+".new", "after replace")
+	must(t, os.Rename(p+".new", p))
+	d.mode = atList
+	d.search("")
+	press(d, "r/after")
+	if len(d.found) != 1 || d.found[0].s.First != "after replace" {
+		t.Fatal("database replacement", listed(d))
 	}
 }
 
@@ -72,6 +176,44 @@ func TestClaudeHeadProgress(t *testing.T) {
 	if len(got) != 1 || got[0].First != "kept" || got[0].Cwd != "/case" {
 		t.Fatal(got)
 	}
+}
+
+func TestSQLScopeExpansion(t *testing.T) {
+	e := newEnv(t)
+	p := filepath.Join(e.home, ".codex/state_5.sqlite")
+	execDB(t, p, "create table threads(id text primary key,cwd,title,name,first_user_message,source,archived,updated_at,updated_at_ms,rollout_path)",
+		"insert into threads values ('manual','/','m',null,'m','cli',0,1,0,''),('named','/','n',null,'named only','exec',0,2,0,''),('auto','/','a',null,'hidden match','exec',0,3,0,'')")
+	must(t, e.hub.SetName("codex:named", "shown"))
+	d := newDesk(e.hub)
+	check := func(want string) {
+		t.Helper()
+		if got := listed(d); got != want {
+			t.Fatalf("got %s want %s", got, want)
+		}
+	}
+	check("named")
+	press(d, "u")
+	check("named,manual")
+	if len(e.hub.tool("codex").(*codexTool).stores[0].db.rows) != 2 {
+		t.Fatal("loaded hidden automation on u", len(e.hub.tool("codex").(*codexTool).stores[0].db.rows))
+	}
+	press(d, "a")
+	check("auto,named,manual")
+	press(d, "/hidden")
+	check("auto")
+	d.mode = atList
+	d.search("")
+	press(d, "au")
+	check("named")
+	other := NewHub(e.home)
+	must(t, other.Forget("codex:named"))
+	must(t, other.SetName("codex:auto", "external"))
+	press(d, "r")
+	check("auto")
+	must(t, other.SetName("codex:manual", "second name"))
+	d = newDesk(other)
+	t.Cleanup(other.Close)
+	check("auto,manual")
 }
 
 func TestSQLiteScopeReadIsOneSnapshot(t *testing.T) {

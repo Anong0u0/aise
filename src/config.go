@@ -15,6 +15,10 @@ type config struct {
 	Lang    string              `json:"lang"`
 	Resume  map[string][]string `json:"resume"`
 	Folders map[string][]string `json:"folders"`
+	Title   string              `json:"title"`
+	Sky     string              `json:"sky"`
+	Keys    keymap              `json:"keys"`
+	Hints   *[]string           `json:"hints"` // nil 是預設，[] 是全部隱藏
 }
 
 func configPath(home string) string { return filepath.Join(home, ".config/aise/config.json") }

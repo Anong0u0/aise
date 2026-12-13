@@ -3,6 +3,7 @@ package src
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,4 +79,25 @@ func untilde(home, p string) string {
 		return filepath.Join(home, rest)
 	}
 	return p
+}
+
+// look 是清單上代表一家的字母和顏色
+type look struct {
+	letter string
+	ink    rgb
+}
+
+var looks = map[string]look{
+	"claude": {"C", hex("ffaf00")}, "codex": {"X", hex("e07fe0")}, "agy": {"A", hex("6ea8fe")},
+}
+
+// lookOf 給沒配過的工具第一個字母，顏色照名字固定挑一個
+func lookOf(tool string) look {
+	if l, ok := looks[tool]; ok {
+		return l
+	}
+	inks := []rgb{hex("5ad1c8"), hex("a8d86a"), hex("f2e06b"), hex("a99cff"), hex("ff9a8b"), hex("d9c7a8")}
+	sum := fnv.New32()
+	sum.Write([]byte(tool))
+	return look{strings.ToUpper(tool[:1]), inks[sum.Sum32()%uint32(len(inks))]}
 }

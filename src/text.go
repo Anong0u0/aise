@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -18,6 +19,16 @@ func shortPath(p string) string {
 		return "~" + p[len(home):]
 	}
 	return p
+}
+
+// shorten 太長就從前面截掉
+func shorten(path string, n int) string {
+	r := []rune(path)
+	for len(r) > 8 && cells(string(r)) > n {
+		r = r[1:]
+		r[0] = '…'
+	}
+	return string(r)
 }
 
 // 和 Bubble Tea 算欄寬的方式相同，兩邊不一致畫面就會歪掉
@@ -35,6 +46,14 @@ func width(r rune) int {
 		return 0
 	}
 	return narrow.RuneWidth(r)
+}
+
+func cells(s string) int {
+	n := 0
+	for _, r := range s {
+		n += width(r)
+	}
+	return n
 }
 
 // plain 拿掉終端機畫不出來或寬度不一定的字元，換行留著
@@ -73,13 +92,216 @@ func trim(s string, n int) string {
 	return s
 }
 
+// tail 留最後 n 格，放不下就以 … 開頭
+func tail(s string, n int) string {
+	over := cells(s) - n
+	if over <= 0 {
+		return s
+	}
+	for i, r := range s {
+		if over < 0 && width(r) > 0 {
+			return "…" + s[i:]
+		}
+		over -= width(r)
+	}
+	return trim("…", n)
+}
+
+func padRight(s string, n int) string {
+	s = trim(s, n)
+	return s + strings.Repeat(" ", max(0, n-cells(s)))
+}
+
+func padLeft(s string, n int) string {
+	s = trim(s, n)
+	return strings.Repeat(" ", max(0, n-cells(s))) + s
+}
+
+// ink 是墨色的名字，畫的時候才換成當下天光的顏色，所以排好的文字不必因為天色變了而重排
+type ink uint8
+
+const (
+	inkTool ink = iota // 用 run.color
+	inkMain
+	inkBody
+	inkDim
+	inkFaint
+	inkCode
+	inkAsk
+	inkAlive
+	inkTitle
+	inkRule
+	inkName
+	inkLine
+	inkNode
+	inkHit   // 搜尋到的字，反白
+	inkSaid  // 更早說過的，越早越淡，共四階
+	inkCount = inkSaid + 4
+)
+
+type run struct {
+	text  string
+	ink   ink
+	bold  bool
+	color rgb
+	key   string // 點下去等於按這個鍵
+	tag   int    // 這是第幾句的開頭，-1 是它的回覆；搜尋要捲過去時用
+	mute  bool   // 排版用的，複製時不要
+	cont  glue   // 折行折出來的，複製時接回上一行
+}
+
+type glue uint8
+
+const (
+	joined glue = iota + 1 // 直接接
+	spaced                 // 中間有一格空白
+)
+
+type line []run
+
+func (l line) cells() int {
+	n := 0
+	for _, r := range l {
+		n += cells(r.text)
+	}
+	return n
+}
+
+const closers = "。，、；：！？）」』】),.;:!?]"
+
+func isCloser(s string) bool {
+	_, n := utf8.DecodeRuneInString(s)
+	return n == len(s) && strings.Contains(closers, s)
+}
+
+// wrap 依欄寬折行。英數字串不拆開；標點不放行首，和前一個字一起換行
+func wrap(src line, w int) []line {
+	type token struct{ run, from, to, cells int }
+	text := func(t token) string { return src[t.run].text[t.from:t.to] }
+	var out []line
+	var cur []token
+	var next glue
+	used := 0
+	flush := func(ts []token) {
+		var l line
+		for i, t := range ts {
+			if i > 0 && ts[i-1].run == t.run && ts[i-1].to == t.from { // 連著的併回同一段
+				last := &l[len(l)-1]
+				last.text = src[t.run].text[t.from-len(last.text) : t.to]
+				continue
+			}
+			r := src[t.run]
+			r.text = text(t)
+			l = append(l, r)
+		}
+		if len(l) > 0 {
+			l[0].cont = next
+		}
+		out = append(out, l)
+	}
+	add := func(t token) {
+		if used+t.cells > w {
+			s := text(t)
+			carry := 0
+			if isCloser(s) {
+				j := 1
+				for j < len(cur) && isCloser(text(cur[len(cur)-j])) {
+					j++
+				}
+				size := t.cells
+				for _, c := range cur[max(0, len(cur)-j):] {
+					size += c.cells
+				}
+				if j < len(cur) && size <= w {
+					carry = j
+				}
+			}
+			flush(cur[:len(cur)-carry])
+			next = joined
+			cur = slices.Clone(cur[len(cur)-carry:])
+			used = 0
+			for _, c := range cur {
+				used += c.cells
+			}
+			if s == " " {
+				next = spaced
+				return
+			}
+		}
+		cur = append(cur, t)
+		used += t.cells
+	}
+	for i, r := range src {
+		for at := 0; at < len(r.text); {
+			end := at
+			for end < len(r.text) && r.text[end] > ' ' && r.text[end] < 0x7f {
+				end++
+			}
+			if n := end - at; n > 0 {
+				if n <= w {
+					add(token{i, at, end, n})
+				} else {
+					for ; at < end; at++ {
+						add(token{i, at, at + 1, 1})
+					}
+				}
+				at = end
+				continue
+			}
+			c, n := utf8.DecodeRuneInString(r.text[at:])
+			add(token{i, at, at + n, width(c)})
+			at += n
+		}
+	}
+	if len(cur) > 0 {
+		flush(cur)
+	}
+	return out
+}
+
+// cut 最多留 n 行，放不下的併進最後一行、以 … 結尾
+func cut(ls []line, n, w int) []line {
+	if len(ls) <= n {
+		return ls
+	}
+	var rest, last line
+	for i, l := range ls[n-1:] {
+		for _, r := range l {
+			if i > 0 {
+				if r.cont == spaced {
+					rest = append(rest, run{text: " "})
+				}
+				r.cont = 0 // 併進同一行，不再是折出來的
+			}
+			rest = append(rest, r)
+		}
+	}
+	for used := 0; len(rest) > 0; rest = rest[1:] {
+		r := rest[0]
+		if k := cells(r.text); used+k+min(1, len(rest)-1) <= w {
+			last, used = append(last, r), used+k
+			continue
+		}
+		r.text = trim(r.text+"…", w-used)
+		last = append(last, r)
+		break
+	}
+	return append(slices.Clone(ls[:n-1]), last)
+}
+
 // pattern 到用的時候才編譯，開 aise 時不用等
 func pattern(src string) func() *regexp.Regexp {
 	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(src) })
 }
 
 var (
-	anyLink = pattern(`!?\[([^\]]*)\]\([^)]*\)`)
+	linkRe    = pattern(`^!?\[([^\]]+)\]\([^)]+\)`)
+	anyLink   = pattern(`!?\[([^\]]*)\]\([^)]*\)`)
+	hrRe      = pattern(`^\s*([-*_]\s*){3,}$`)
+	headRe    = pattern(`^#+\s+(.*)`)
+	bulletRe  = pattern(`^(\s*)(?:[-*]|(\d+\.))\s+(.*)`)
+	dividerRe = pattern(`^:?-+:?$`)
+	edgeRe    = pattern(`^\s*\||\|\s*$`)
 )
 
 var (

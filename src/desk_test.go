@@ -1,0 +1,513 @@
+package src
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+var keyCodes = map[string]rune{"up": tea.KeyUp, "down": tea.KeyDown, "left": tea.KeyLeft, "right": tea.KeyRight, "pgup": tea.KeyPgUp, "pgdown": tea.KeyPgDown,
+	"home": tea.KeyHome, "end": tea.KeyEnd, "tab": tea.KeyTab, "esc": tea.KeyEscape, "enter": tea.KeyEnter, "space": tea.KeySpace, "backspace": tea.KeyBackspace, "delete": tea.KeyDelete}
+
+// press 依序按鍵；認得的鍵名以外都當成打字
+func press(d *desk, keys ...string) (cmd tea.Cmd) {
+	for _, k := range keys {
+		if code, ok := keyCodes[k]; ok {
+			cmd = d.handle(tea.KeyPressMsg{Code: code})
+			continue
+		}
+		if name, ok := strings.CutPrefix(k, "ctrl+"); ok {
+			code := keyCodes[name]
+			if code == 0 {
+				code = rune(name[0])
+			}
+			cmd = d.handle(tea.KeyPressMsg{Code: code, Mod: tea.ModCtrl})
+			continue
+		}
+		if name, ok := strings.CutPrefix(k, "shift+"); ok {
+			code := keyCodes[name]
+			if code == 0 {
+				code = rune(name[0])
+			}
+			cmd = d.handle(tea.KeyPressMsg{Code: code, Mod: tea.ModShift})
+			continue
+		}
+		for _, r := range k {
+			cmd = d.handle(tea.KeyPressMsg{Code: r, Text: string(r)})
+		}
+	}
+	return cmd
+}
+
+func listed(d *desk) string {
+	var out []string
+	for _, c := range d.order() {
+		out = append(out, c.s.ID)
+	}
+	return strings.Join(out, ",")
+}
+
+func screen(d *desk) string {
+	d.draw()
+	var out strings.Builder
+	for y := range d.h {
+		for _, c := range d.canvas.row(y) {
+			if c.ch != 0 {
+				out.WriteRune(c.ch)
+			}
+		}
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
+func TestTalks(t *testing.T) {
+	e := newEnv(t)
+	at := func(min int) string { return time.Unix(1796000000+int64(min)*60, 0).UTC().Format(time.RFC3339) }
+	writeJSONL(t, filepath.Join(e.home, ".claude/history.jsonl"),
+		m{"sessionId": "c1", "timestamp": 1796000000000, "display": "看 [Pasted text #1 +2 lines] 和 [Pasted text #2]", "pastedContents": m{
+			"1": m{"content": "\n錯誤訊息\n第三行"}, "2": m{"contentHash": "abc"}}},
+		m{"sessionId": "c1", "timestamp": 1796000060000, "display": "/model opus"},
+		m{"sessionId": "c1", "timestamp": 1796000060000, "display": "aise 新名字"},
+		m{"sessionId": "c1", "timestamp": 1796000120000, "display": "第二句"})
+	must(t, os.MkdirAll(filepath.Join(e.home, ".claude/paste-cache"), 0o755))
+	must(t, os.WriteFile(filepath.Join(e.home, ".claude/paste-cache/abc.txt"), []byte("快取的內容"), 0o644))
+	writeJSONL(t, filepath.Join(e.home, ".codex/history.jsonl"), m{"session_id": "x1", "ts": 1796000120, "text": "問 codex"})
+	talks := newTalks(e.hub.dirs)
+	talks.refresh()
+	var got []string
+	for _, s := range talks.said(Session{Tool: "claude", ID: "c1", DataDir: filepath.Join(e.home, ".claude")}) {
+		got = append(got, s.text)
+	}
+	if want := []string{"看 「錯誤訊息」（貼上 3 行） 和 「快取的內容」（貼上 1 行）", "第二句"}; !slices.Equal(got, want) {
+		t.Errorf("claude 說過的 = %q", got)
+	}
+	last := talks.said(Session{Tool: "codex", ID: "x1", DataDir: filepath.Join(e.home, ".codex")})[0]
+	if last.text != "問 codex" || last.at.Unix() != 1796000120 {
+		t.Errorf("codex 說過的 = %+v", last)
+	}
+
+	claude := func(min int, text string, extra m) m {
+		row := m{"type": "assistant", "timestamp": at(min), "message": m{"role": "assistant", "model": "x", "content": []any{m{"type": "text", "text": text}}}}
+		for k, v := range extra {
+			row[k] = v
+		}
+		return row
+	}
+	codex := func(min int, text, phase string) m {
+		return m{"type": "response_item", "timestamp": at(min), "payload": m{"type": "message", "role": "assistant", "phase": phase, "content": []any{m{"type": "output_text", "text": text}}}}
+	}
+	long := strings.Repeat("長", 100_000) // 一行就超過一次讀的大小
+	for _, c := range []struct {
+		name, tool string
+		rows       []any
+		want       reply
+	}{
+		{"回了", "claude", []any{claude(1, "舊的", nil), claude(3, "做好了。要部署嗎？", nil), claude(4, "分支說的", m{"isSidechain": true})}, reply{text: "做好了。要部署嗎？", state: replyDone, ask: "要部署嗎？"}},
+		{"還沒回這句", "claude", []any{claude(1, "舊的要嗎？", nil)}, reply{text: "舊的要嗎？", state: replyStale}},
+		{"跨很多塊", "claude", []any{claude(3, "前面", nil), m{"type": "user", "x": long}, m{"type": "user", "x": long}}, reply{text: "前面", state: replyDone}},
+		{"沒回過", "claude", []any{m{"type": "user"}}, reply{}},
+		{"做到一半", "codex", []any{codex(1, "上一句的答覆", "final_answer"), codex(3, "先看檔案", "commentary"), codex(4, "再看測試", "commentary")}, reply{text: "再看測試", state: replyPartial}},
+		{"答完了", "codex", []any{codex(3, "先看檔案", "commentary"), codex(4, "答案", "final_answer")}, reply{text: "答案", state: replyDone}},
+	} {
+		path := filepath.Join(e.home, "talk.jsonl")
+		writeJSONL(t, path, c.rows...)
+		got := lastReply(e.hub.tool(c.tool).(speaker), path, time.Unix(1796000120, 0))
+		if got.at = (time.Time{}); got != c.want {
+			t.Errorf("%s = %+v", c.name, got)
+		}
+	}
+
+	execDB(t, filepath.Join(e.home, ".gemini/antigravity-cli/conversation_summaries.db"),
+		"create table conversation_summaries (conversation_id text, title text, preview text, last_modified_time datetime, last_user_input_time datetime, workspace_uris text, nesting_depth integer)",
+		"insert into conversation_summaries values ('g1','標題','','2026-11-30 08:00:00+00:00','2026-11-30 08:00:00+00:00','[]',0),('g2','標題','','2026-11-30 08:00:00+00:00','2026-11-30 08:00:00+00:00','[]',0),('g3','沒有內容','','2026-11-30 08:00:00+00:00','2026-11-30 08:00:00+00:00','[]',0)",
+		"create table conversations_fts (conversation_id, chunk_index, user_body, user_step_byte_offsets, agent_body, agent_step_byte_offsets)",
+		"insert into conversations_fts values ('g1',0,'第一句第二句','[[0,0],[4,9]]','好的要繼續嗎？','[[2,0],[6,6]]'),('g2',0,'問了','[[3,0]]','之前的','[[1,0]]')")
+	agy := byID(e.hub.Load())
+	if g := agy["g1"].Talk; len(g.said) != 2 || g.said[1].text != "第二句" || g.reply.text != "要繼續嗎？" || g.reply.state != replyDone || g.reply.ask != "要繼續嗎？" {
+		t.Errorf("agy = %+v", g)
+	}
+	if g := agy["g2"].Talk.reply; g.state != replyStale || agy["g3"].Talk.reply.state != replyUnread {
+		t.Errorf("agy 還沒回 = %+v", g)
+	}
+}
+
+func TestDesk(t *testing.T) {
+	e := newEnv(t)
+	const a, b, c = "aaaaaaaa-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000002", "cccccccc-0000-4000-8000-000000000003"
+	now := time.Now()
+	for i, id := range []string{a, b, c} {
+		p := e.claude(id, "cli")
+		must(t, os.Chtimes(p, now, now.Add(-time.Duration(i)*time.Minute)))
+	}
+	e.claude("auto", "sdk-cli")
+	writeJSONL(t, filepath.Join(e.home, ".claude/history.jsonl"), m{"sessionId": b, "timestamp": now.Add(-time.Minute).UnixMilli(), "display": "找得到這句"})
+	must(t, e.hub.SetName("claude:"+a, "甲"))
+	must(t, e.hub.SetName("claude:"+b, "乙"))
+	d := newDesk(e.hub)
+	d.resize(181, 53)
+	expect := func(step, ids, cur string) {
+		t.Helper()
+		got := ""
+		if d.cur != nil {
+			got = d.cur.s.ID
+		}
+		if listed(d) != ids || got != cur {
+			t.Fatalf("%s：列出 %s，停在 %s", step, listed(d), got)
+		}
+	}
+	expect("打開", a+","+b, a)
+	press(d, "u")
+	expect("含未命名", a+","+b+","+c, a)
+	press(d, "a")
+	if !strings.Contains(listed(d), "auto") {
+		t.Fatal("a 沒有列出自動化的")
+	}
+	press(d, "a", "/", "找得到")
+	expect("找說過的話", b, b)
+	press(d, "X")
+	if s := screen(d); !strings.Contains(s, "沒有符合的對話") {
+		t.Fatal("找不到時沒有說明")
+	}
+	if press(d, "enter", "enter", "D", "n"); d.mode != atList {
+		t.Fatal("清單沒有東西時還能接續、刪除、命名")
+	}
+	press(d, "esc")
+	expect("清掉搜尋", a+","+b+","+c, b)
+
+	press(d, "down", "n", "丙", "enter")
+	if expect("命名", c+","+a+","+b, c); e.hub.names["claude:"+c] != "丙" || d.cur.name != "丙" {
+		t.Fatalf("命名後 = %q", d.cur.name)
+	}
+	press(d, "n", "esc", "u")
+	expect("命名過的留著", c+","+a+","+b, c)
+	press(d, "d", "enter")
+	expect("拿掉名字按 Enter 是取消", c+","+a+","+b, c)
+	press(d, "d", "y", "end")
+	expect("拿掉名字", a+","+b, b)
+	press(d, "I", "esc")
+	expect("取消忽略", a+","+b, b)
+	press(d, "I", "y")
+	expect("忽略", a, a)
+
+	press(d, "D")
+	if s := screen(d); !strings.Contains(s, "永久刪除這段對話？") || !strings.Contains(s, "y 永久刪除      N 取消") {
+		t.Fatal("刪除前沒有問")
+	}
+	if press(d, "enter"); d.todo != 0 || len(d.deleting) > 0 {
+		t.Fatal("取消刪除")
+	}
+	for _, dir := range []string{"projects/-proj/" + a + "/subagents", "file-history/" + a, "session-env/" + a} {
+		must(t, os.MkdirAll(filepath.Join(e.home, ".claude", dir), 0o755))
+	}
+	remove := press(d, "D", "y")
+	if press(d, "enter"); d.note != "這段正在刪除" {
+		t.Fatalf("刪除中還能接續：%q", d.note)
+	}
+	if press(d, "q"); !d.quitting {
+		t.Fatal("刪除中應等做完才離開")
+	}
+	if quit := d.handle(remove()); quit == nil || fmt.Sprintf("%T", quit()) != "tea.QuitMsg" {
+		t.Fatal("刪完沒有離開")
+	}
+	expect("刪除", "", "")
+	for _, p := range []string{"projects/-proj/" + a + ".jsonl", "projects/-proj/" + a, "file-history/" + a, "session-env/" + a} {
+		if _, err := os.Stat(filepath.Join(e.home, ".claude", p)); !os.IsNotExist(err) {
+			t.Errorf("%s 還在", p)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(e.home, ".claude/projects/-proj", b+".jsonl")); err != nil {
+		t.Error("刪到別段")
+	}
+	if names := NewHub(e.home).names; names["claude:"+a] != "" || names["claude:"+b] == "" {
+		t.Errorf("名字 = %v", names)
+	}
+	if err := e.hub.remove(Session{Tool: "claude", ID: b, Running: true}); err == nil {
+		t.Error("還開著的也刪了")
+	}
+	d.quitting = false
+	press(d, "tab", "right", "space", "enter", "down", "]", "n", "D")
+	if s := screen(d); !strings.Contains(s, "還沒有命名的對話") {
+		t.Fatal("一段都沒有時沒有說明")
+	}
+}
+
+// 背景刪除做完時，正在對另一段命名或忽略的不受影響；正在改同一段的就收掉
+func TestDeleteInBackground(t *testing.T) {
+	for _, action := range []string{"n", "I", "同一段"} {
+		t.Run(action, func(t *testing.T) {
+			e := newEnv(t)
+			for i := range 3 {
+				id := fmt.Sprintf("aaaaaaaa-0000-4000-8000-%012d", i)
+				stamp := time.Now().Add(-time.Duration(i) * time.Minute)
+				must(t, os.Chtimes(e.claude(id, "cli"), stamp, stamp))
+				must(t, e.hub.SetName("claude:"+id, fmt.Sprint(i)))
+			}
+			d := newDesk(e.hub)
+			if action == "同一段" { // 按 n 時還沒開始刪
+				press(d, "n")
+				d.deleting = map[string]bool{d.cur.s.Key(): true}
+				s := d.cur.s
+				if d.handle(deletedMsg{s, e.hub.remove(s)}); d.mode != atList || len(d.found) != 2 {
+					t.Fatal("命名框還留著")
+				}
+				return
+			}
+			remove := press(d, "D", "y")
+			press(d, "down", action)
+			target := d.target.Key()
+			if d.handle(remove()); d.cur.s.Key() != target || len(d.found) != 2 {
+				t.Fatal("換到別段了")
+			}
+			if action == "n" {
+				if press(d, "新名", "enter"); NewHub(e.home).names[target] != "1新名" {
+					t.Fatalf("命名 = %v", NewHub(e.home).names)
+				}
+			} else if press(d, "y"); e.hub.ignored[target] == "" {
+				t.Fatal("沒有忽略")
+			}
+		})
+	}
+}
+
+func TestInput(t *testing.T) {
+	for _, c := range []struct {
+		keys string
+		want string // | 是游標
+	}{
+		{"", "ABC 新UI試作版 v2|"},
+		{"home 新", "新|ABC 新UI試作版 v2"},
+		{"left left delete", "ABC 新UI試作版 |2"},
+		{"right home left end backspace", "ABC 新UI試作版 v|"},
+		{"ctrl+left", "ABC 新UI試作版 |v2"},
+		{"ctrl+left ctrl+left", "ABC 新UI|試作版 v2"},
+		{"home ctrl+right ctrl+right", "ABC 新|UI試作版 v2"},
+		{"ctrl+w ctrl+w", "ABC 新UI|"},
+		{"ctrl+left ctrl+u", "|v2"},
+		{"home ctrl+right ctrl+k", "ABC|"},
+		{"home ctrl+delete", "| 新UI試作版 v2"},
+		{"ctrl+u ❤️a left backspace", "|a"},
+	} {
+		d := fakeDesk(t, 1, 1)
+		d.resize(120, 40)
+		press(d, "n")
+		d.field.SetValue("ABC 新UI試作版 v2")
+		press(d, strings.Fields(c.keys)...)
+		if got := string(d.field.value[:d.field.at]) + "|" + string(d.field.value[d.field.at:]); got != c.want {
+			t.Errorf("%s = %s，要 %s", c.keys, got, c.want)
+		}
+	}
+	in := input{}
+	in.SetValue("一二三四五六七八九十")
+	for at, want := range map[int]string{10: "…七八九十|", 7: "…六七|八…", 2: "一二|三四…", 0: "|一二三四…"} {
+		in.at = at
+		s, x := in.view(9)
+		i := 0
+		for cells(s[:i]) < x {
+			i += len("一")
+		}
+		if got := s[:i] + "|" + s[i:]; got != want {
+			t.Errorf("游標在 %d：%s，要 %s", at, got, want)
+		}
+	}
+}
+
+// 大標題照看得到的筆畫置中，放不下才從左邊排起，也不壓到問候語
+func TestTitleCentered(t *testing.T) {
+	d := fakeDesk(t, 1, 1)
+	for _, size := range [][2]int{{120, 40}, {181, 53}, {320, 90}} {
+		d.resize(size[0], size[1])
+		for n := 1; n < 40; n++ {
+			d.cur.name = strings.Repeat("國", n)
+			if n%2 == 0 {
+				d.cur.name = "「" + d.cur.name + "」"
+			}
+			h := d.headline(d.cur.name)
+			left, right := h.x+h.px[0].x, size[0]-h.x-h.px[len(h.px)-1].x-1
+			if h.faded && left != 2 || !h.faded && max(left-right, right-left) > 1 {
+				t.Errorf("%v %s：左邊空 %d、右邊空 %d、淡掉 %v", size, d.cur.name, left, right, h.faded)
+			}
+			d.dirty = true
+			rows := strings.Split(screen(d), "\n")
+			row := 0
+			if h.x > 28 { // 問候語到第 27 格
+				row = 1
+			}
+			if !strings.Contains(rows[row], "12/13 週日") {
+				t.Errorf("%v %d 字：問候語不在第 %d 列", size, n, row)
+			}
+		}
+	}
+}
+
+// fakeDesk 造一批散在一個月裡的對話
+func fakeDesk(t *testing.T, n int, seed uint64) *desk {
+	r := rand.New(rand.NewPCG(seed, 0))
+	d := &desk{unnamed: true, folds: map[string]bool{}, listed: manualSessions, hub: &Hub{home: t.TempDir(), scope: browseSessions}, talks: newTalks(nil), dir: 1, trail: map[*convo]float64{}, touched: time.Now()}
+	d.setNow(time.Date(2026, 12, 13, 15, 0, 0, 0, time.Local))
+	for i := range n {
+		c := &convo{s: Session{Tool: []string{"claude", "codex", "agy"}[i%3], ID: fmt.Sprint(i), Cwd: "/home/x/專案" + fmt.Sprint(i%4)}, proj: "專案" + fmt.Sprint(i%4), title: "自動取的標題",
+			name: strings.Repeat("名字 name ", 1+r.IntN(6)) + fmt.Sprint(i)}
+		at := d.now.Add(-time.Duration(r.IntN(30*24*60)) * time.Minute)
+		for range 1 + r.IntN(12) {
+			c.said = append(c.said, said{at, strings.Repeat("說過的話 words，", 1+r.IntN(20))})
+			if at = at.Add(time.Duration(r.ExpFloat64()*300) * time.Minute); at.After(d.now) {
+				break
+			}
+		}
+		c.when = c.said[len(c.said)-1].at
+		c.answer(reply{text: strings.Repeat("## 標題\n- **粗體** `code` 👨‍👩‍👧 é 內容\n\n| a | b |\n|---|---|\n| 一 | 二 |\n", 1+r.IntN(9)) + "要繼續嗎？", at: c.when.Add(time.Minute), state: replyDone, ask: "要繼續嗎？"})
+		c.s.Running = i == 0
+		d.convos = append(d.convos, c)
+	}
+	slices.SortStableFunc(d.convos, func(a, b *convo) int { return b.when.Compare(a.when) })
+	d.search("")
+	return d
+}
+
+func TestQuestionEnglish(t *testing.T) {
+	for reply, want := range map[string]string{
+		"I fixed v2.3.0 and the tests pass. Want me to push it?": "Want me to push it?",
+		"Two ways to do it. Which one is your call.":             "Which one is your call.",
+		"Done. Let me know if anything breaks.":                  "",
+	} {
+		if got := question(reply); got != want {
+			t.Errorf("%q → %q", reply, got)
+		}
+	}
+}
+
+func deskFits(t *testing.T) {
+	for _, n := range []int{0, 1, 40} {
+		for _, size := range [][2]int{{20, 8}, {40, 12}, {63, 20}, {64, 21}, {81, 25}, {100, 35}, {149, 36}, {150, 41}, {181, 53}, {320, 90}} {
+			d := fakeDesk(t, n, 1)
+			d.resize(size[0], size[1])
+			for _, keys := range [][]string{{}, {"down", "down"}, {"right"}, {"end"}, {"left", "?"}, {"end"}, {"esc", "p"}, {"]", "/", "name 1"}, {"enter", "tab"}, {"v", "down"}, {"space"}, {"esc", "pgdown"}, {"v", "tab", "esc", "n"}, {"esc", "/", "沒有這個"}, {"enter", "tab"}, {"esc", "esc", "I"}, {"esc", "D"}, {"esc", "space"},
+				{"right"}, {"end"}, {"left", "left", "/", "words 內容"}, {"down", "right"}, {"tab"}, {"esc", "right", ","}, {"end"}, {"home", "down", "down", "down", "enter"}, {"m", "pgdown", "enter"}} {
+				press(d, keys...)
+				for range 3 {
+					d.t += .4
+					ls := d.draw()
+					if len(ls) != size[1] {
+						t.Fatalf("%v 按 %v：%d 列", size, keys, len(ls))
+					}
+					for y, l := range ls {
+						if w := ansi.StringWidth(l); w != size[0] {
+							t.Fatalf("%v 按 %v：第 %d 列寬 %d：%q", size, keys, y, w, l)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestFocusWaitsForInput(t *testing.T) {
+	e := newEnv(t)
+	e.claude("one", "cli")
+	must(t, e.hub.SetName("claude:one", "原名"))
+	d := newDesk(e.hub)
+	for _, key := range []string{"n", "D", "/"} {
+		press(d, key)
+		gen := d.generation
+		d.lastReload = time.Time{}
+		d.Update(tea.BlurMsg{})
+		d.Update(tea.FocusMsg{})
+		if d.generation != gen || !d.refreshPending {
+			t.Fatalf("interrupted %s", key)
+		}
+		d.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		if d.generation != gen+1 || d.refreshPending {
+			t.Fatalf("missing deferred reload after %s", key)
+		}
+	}
+}
+
+func TestRefreshSweep(t *testing.T) {
+	d := fakeDesk(t, 3, 1)
+	d.resize(181, 54)
+	d.t = 5
+	d.draw()
+	before := slices.Clone(d.canvas.cells)
+	seen := make([]bool, d.h)
+	for i := range 10 {
+		d.sweepUntil = d.t + sweepSeconds*float64(9-i)/9
+		d.draw()
+		for j, c := range d.canvas.cells {
+			if c.ch != before[j].ch || c.mark != before[j].mark {
+				t.Fatal("sweep moved text")
+			}
+			if c.bg != before[j].bg {
+				seen[j/d.w] = true
+			}
+		}
+	}
+	if y := slices.Index(seen, false); y >= 0 {
+		t.Errorf("sweep missed row %d", y)
+	}
+	if !slices.Equal(before, d.canvas.cells) {
+		t.Error("sweep left color behind")
+	}
+}
+
+func TestShortTalkWithID(t *testing.T) {
+	d := fakeDesk(t, 1, 1)
+	d.resize(64, minHeight)
+	c := d.cur
+	c.title, c.said, c.reply.text = "", []said{{text: "好了嗎"}}, "完成"
+	if _, cropped := d.layTalk(c, 35, d.rows(), false, false); !cropped {
+		t.Fatal("a short screen needs scrolling after adding the ID")
+	}
+	press(d, "right", "end")
+	if text := screen(d); !strings.Contains(text, "完成") {
+		t.Fatalf("missing last line: %s", text)
+	}
+}
+
+func TestReleaseTUIRegressions(t *testing.T) {
+	d := fakeDesk(t, 3, 1)
+	d.resize(100, 30)
+
+	// 全部按鍵在 80 欄中英文完整折行不截斷
+	for _, en := range []bool{true, false} {
+		english = en
+		for _, l := range d.helpLines(39) {
+			if l.cells() > 39 {
+				t.Fatalf("helpLine overflow (en=%v): width=%d %v", en, l.cells(), l)
+			}
+		}
+	}
+	english = false
+
+	// 在 onTalk 縮窄到 0 筆按 Enter 不接續錯對話
+	e := newEnv(t)
+	e.claude("a", "cli")
+	e.claude("b", "cli")
+	must(t, e.hub.SetName("claude:a", "甲"))
+	writeJSONL(t, filepath.Join(e.home, ".claude/history.jsonl"), m{"sessionId": "b", "timestamp": time.Now().UnixMilli(), "display": "帆船"})
+	d2 := newDesk(e.hub)
+	d2.resize(120, 36)
+	press(d2, "u", "/", "帆船", "enter", "right", "u")
+	if d2.focus != onList {
+		t.Fatalf("focus stayed %v after search shrank to 0", d2.focus)
+	}
+	if cmd := press(d2, "enter"); cmd != nil {
+		t.Fatal("enter on 0-match search resumed unrelated session")
+	}
+
+	// 僅 1 句長前文不印「還有 0 句」
+	d3 := fakeDesk(t, 1, 1)
+	d3.resize(160, 16)
+	d3.cur.said = []said{{at: d3.now.Add(-time.Hour), text: strings.Repeat("很長的前文內容", 40)}, {at: d3.now, text: "最後一句"}}
+	if s := screen(d3); strings.Contains(s, "還有 0 句") || strings.Contains(s, "0 more") {
+		t.Fatalf("showed 0 more:\n%s", s)
+	}
+}

@@ -332,13 +332,29 @@ func TestUnreadable(t *testing.T) {
 			e.hub.Close()
 			e.hub = NewHub(e.home) // 資料庫檔名在開啟時決定
 			t.Cleanup(e.hub.Close)
-			e.hub.Load()
+			d := newDesk(e.hub)
+			d.resize(120, 40)
+			press(d, "u")
 			note := e.hub.unreadNote("")
 			if len(e.hub.Sessions) != tc.listed || (note == "") != (tc.want == "") {
 				t.Fatalf("列出 %d 段，%q", len(e.hub.Sessions), note)
 			}
+			if tc.want == "" {
+				return
+			}
 			if !strings.Contains(note, tc.want) {
 				t.Errorf("沒說原因：%q", note)
+			}
+			if got := screen(d); !strings.Contains(got, "有對話讀不到") || strings.Contains(got, "沒有對話") {
+				t.Errorf("畫面沒說讀不到：\n%s", got)
+			}
+			if tc.listed == 0 {
+				return
+			}
+			press(d, "j")
+			d.reread()
+			if strings.Contains(screen(d), "有對話讀不到") {
+				t.Error("同一個原因不該每次重讀都再說")
 			}
 		})
 	}
@@ -435,6 +451,42 @@ func TestConfig(t *testing.T) {
 	t.Setenv("LANG", "zh_TW.UTF-8")
 	if runtime.GOOS != "windows" && wantEnglish("") || wantEnglish("zh") || !wantEnglish("en") {
 		t.Fatal("language from config or system")
+	}
+}
+
+func TestNamesResumeMatch(t *testing.T) {
+	e := newEnv(t)
+	s := Session{Tool: "codex", ID: "x1", Cwd: e.cwd, Title: "自動名", First: "第一句", Updated: time.Unix(1, 0)}
+	must(t, e.hub.Rename(s, "接續重構"))
+	var names map[string]string
+	must(t, json.Unmarshal([]byte(readFile(t, filepath.Join(e.home, ".local/share/aise/names.json"))), &names))
+	if len(names) != 1 || names["codex:x1"] != "接續重構" || e.hub.DisplayName(s) != "接續重構" {
+		t.Fatalf("names = %v", names)
+	}
+	must(t, e.hub.Rename(s, ""))
+	if e.hub.DisplayName(s) != "" {
+		t.Fatal("cleared name still shown")
+	}
+	e.hub.conf.Resume = map[string][]string{"codex": {"fake-codex", ""}}
+	want := map[string]string{
+		"claude": "claude --resume x1",
+		"codex":  "fake-codex  resume x1 -C .", // 設定檔寫的開頭
+		"agy":    "agy --conversation x1",
+	}
+	for tool, w := range want {
+		if got := strings.Join(e.hub.resumeArgv(Session{Tool: tool, ID: "x1", Cwd: "/w"}), " "); got != w {
+			t.Errorf("%s argv = %q", tool, got)
+		}
+	}
+	s2 := Session{Tool: "claude", ID: "abc123", Cwd: "/w/web-api", Title: "登入修正", First: "修好登入"}
+	e.hub.names["claude:abc123"] = "週五進度"
+	for _, q := range []string{"週五", "web-", "修好", "abc1", "claude 登入", "CLAUDE"} {
+		if (&convo{s: s2, name: e.hub.DisplayName(s2)}).hit(searchTerms(q)) == noHit {
+			t.Errorf("no match %q", q)
+		}
+	}
+	if (&convo{s: s2, name: e.hub.DisplayName(s2)}).hit(searchTerms("codex")) != noHit {
+		t.Error("matched codex")
 	}
 }
 
