@@ -24,7 +24,15 @@ func (d *desk) paintSky(hour float64) {
 	if dt > .8 {
 		t = math.Floor(t*18) / 18
 	}
-	s.paint(d.w, s.rows, axis{0, float64(d.w)}, hour, t)
+	// 作息圖左邊讓出寫日期的寬度，太陽正下方就是選中的那塊
+	k := ease((d.t - d.turnedAt) / .45)
+	if !d.chartShown() {
+		if k = 1 - k; !d.hadChart {
+			k = 0
+		}
+	}
+	x0 := math.RoundToEven(gutter * k)
+	s.paint(d.w, s.rows, axis{x0, float64(d.w) - x0}, hour, t)
 	if d.cur != nil && s.rows == 8 {
 		old := headline{}
 		if d.was != nil {

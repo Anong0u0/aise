@@ -30,15 +30,19 @@ func (d *desk) refresh() tea.Cmd {
 	return d.fetch()
 }
 
-// reread 保留同一段的閱讀位置。
+// reread 保留同一段的閱讀位置。重建作息圖後，靠對話和日期找回原來的那一條。
 func (d *desk) reread() {
-	cur, tops := d.cur, d.tops
+	cur, tops, view := d.cur, d.tops, d.view
 	d.reload(d.scope(), "")
 	if cur == nil || d.cur == nil || cur.s.Key() != d.cur.s.Key() {
 		d.list = listView{}
 		return
 	}
 	d.tops = tops
+	d.view.loose, d.view.column, d.view.held = view.loose, view.column, view.held
+	if view.on != nil && view.on.c == cur {
+		d.view.on = &bar{c: d.cur, day: view.on.day}
+	}
 }
 
 func (d *desk) named() tea.Cmd {

@@ -389,3 +389,5 @@ func (d *desk) paintFind(f *frame) {
 	d.canvas.fill(y, pad-1, f.list-pad+1, mix(f.shade(1, 1), whiteColor, .08))
 	d.runs(f, y, pad, f.list-pad, l, brush{alpha: 1})
 }
+
+func (d *desk) searched() string { return fmt.Sprintf(tr("找「%s」", "Find “%s”"), d.query) }

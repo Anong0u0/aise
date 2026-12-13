@@ -7,8 +7,6 @@ import (
 	"unicode"
 )
 
-const pad = 2 // 每欄兩側留幾格；只有線、選取底色、▌ 可以貼到欄邊
-
 // frame 是這一刻的光：重點色、底色，和照著它調好的墨色
 type frame struct {
 	accent, air rgb
@@ -124,6 +122,12 @@ func (d *desk) runs(f *frame, y, at, end int, l line, b brush) int {
 		}
 	}
 	return at
+}
+
+// ruled 是左右兩段字、中間拉一條線
+func (d *desk) ruled(f *frame, y int, left, right line) {
+	fill := max(0, d.w-2*pad-left.cells()-right.cells())
+	d.write(f, y, pad, slices.Concat(left, line{{text: strings.Repeat("─", fill), ink: inkRule}}, right))
 }
 
 func highlight(l line, hits [][]rune) line {

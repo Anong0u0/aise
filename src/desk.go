@@ -26,6 +26,7 @@ type convo struct {
 	known bool // 回覆讀過了
 	when  time.Time
 	rank  int // 搜尋對在哪
+	spans []*block
 }
 
 // tier 是搜尋同層內的優先順序：有命名、手動未命名、自動化未命名
@@ -109,27 +110,33 @@ type desk struct {
 	lastReload                   time.Time
 	refreshPending, refreshTimer bool
 
-	mode     deskMode
-	focus    column // ↑↓ 在捲哪一欄；onList 就是換一段
-	tops     [3]offset
-	scroll   int
-	field    input
-	room     int // 打字框寬度
-	fieldX   int
-	fieldY   int
-	target   Session // 正在命名、等確認或要換資料夾的那段
-	todo     rune    // 小視窗在問要不要做的事：'D' 刪除、'I' 忽略、'd' 拿掉名字、'e' 再開一個；0 是沒在問
-	askYes   bool    // 確認小視窗焦點在左邊確認鈕；false 是預設在取消
-	note     string  // 最底下那列的訊息，按任何鍵就消失
-	told     string  // 底列說過哪些對話讀不到，同一個原因不重複說
-	deleting map[string]bool
-	quitting bool
-	leaving  bool // 正要把終端機交給接續的程式
+	mode       deskMode
+	focus      column // ↑↓ 在捲哪一欄；onList 就是換一段
+	tops       [3]offset
+	inChart    bool
+	chartFound bool // 找東西時改看作息圖
+	hadChart   bool // 上一次開合之前，畫面上是不是作息圖
+	alone      bool // 作息圖只看選中那段
+	scroll     int
+	field      input
+	room       int // 打字框寬度
+	fieldX     int
+	fieldY     int
+	target     Session // 正在命名、等確認或要換資料夾的那段
+	todo       rune    // 小視窗在問要不要做的事：'D' 刪除、'I' 忽略、'd' 拿掉名字、'e' 再開一個；0 是沒在問
+	askYes     bool    // 確認小視窗焦點在左邊確認鈕；false 是預設在取消
+	note       string  // 最底下那列的訊息，按任何鍵就消失
+	told       string  // 底列說過哪些對話讀不到，同一個原因不重複說
+	deleting   map[string]bool
+	quitting   bool
+	leaving    bool // 正要把終端機交給接續的程式
 
 	w, h   int
 	canvas *canvas
 	sky    sky
 	heads  map[string]headline
+	plan   *chart
+	view   chartView
 	list   listView
 	pages  [4]page // 排好的文字：兩欄的節錄和全文
 	dirty  bool    // 天空以外要重畫
@@ -157,7 +164,7 @@ func newDesk(hub *Hub) *desk {
 }
 
 func (d *desk) switches() map[string]*bool {
-	return map[string]*bool{"unnamed": &d.unnamed, "auto": &d.auto, "byProject": &d.byProj}
+	return map[string]*bool{"unnamed": &d.unnamed, "auto": &d.auto, "byProject": &d.byProj, "chart": &d.inChart, "alone": &d.alone}
 }
 
 func (d *desk) remember() {
@@ -432,7 +439,7 @@ func (d *desk) answers(cs []*convo, stored []storedReply) {
 		d.talks.replies[c.s.Key()] = stored[i]
 		d.applyReply(c, stored[i].reply)
 	}
-	d.pages, d.dirty = [4]page{}, true
+	d.plan, d.pages, d.dirty = nil, [4]page{}, true
 }
 
 func (d *desk) applyReply(c *convo, r reply) {
@@ -449,7 +456,7 @@ func (d *desk) peeking() bool {
 	return talk > 0 && d.tops[onTalk].peek || past > 0 && d.tops[onPast].peek
 }
 
-func (c *convo) answer(r reply) { c.reply, c.known = r, true }
+func (c *convo) answer(r reply) { c.reply, c.known, c.spans = r, true, nil }
 
 // 搜尋對上的地方，越前面越可能是你要找的那段
 const (
@@ -491,12 +498,15 @@ func (d *desk) search(query string) {
 			return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.tier(), b.tier()))
 		})
 	} else {
-		d.origin = ""
+		d.chartFound, d.origin = false, ""
 	}
+	d.view = chartView{top: d.view.top}
 	d.pages, d.tops = [4]page{}, [3]offset{}
 	d.regroup()
 	if len(d.found) == 0 {
-		d.focus = onList
+		if !d.charting() {
+			d.focus = onList
+		}
 	} else if !slices.Contains(d.found, d.cur) {
 		d.choose(d.order()[0])
 	}
@@ -573,7 +583,7 @@ func (d *desk) matched(c *convo) match {
 
 func (d *desk) regroup() {
 	at := map[string]int{}
-	d.groups, d.dirty = nil, true
+	d.groups, d.plan, d.dirty = nil, nil, true
 	for _, c := range d.found {
 		name := d.bucket(dayOf(c.when))
 		if d.searching() {
@@ -675,16 +685,20 @@ func (d *desk) choose(c *convo) {
 
 // turn 換到另一個畫面，從上往下重新亮起來
 func (d *desk) turn(mode deskMode) {
+	d.hadChart = d.chartShown()
 	d.mode, d.turnedAt, d.scroll, d.dirty = mode, d.t, 0, true
 }
 
-// swap 做完 change 就重畫
+// swap 做完 change，要是在作息圖和三欄之間換過，一樣重新亮起來
 func (d *desk) swap(change func()) {
+	before := d.chartShown()
 	change()
-	d.dirty = true
+	if d.dirty = true; d.chartShown() != before {
+		d.hadChart, d.turnedAt = before, d.t
+	}
 }
 
-// focusOn 換到某一欄
+// focusOn 換到某一欄。作息圖開著時，離開清單那欄就是把三欄叫出來，回去就是回作息圖
 func (d *desk) focusOn(c column) {
 	_, talk, past := d.widths()
 	if c == onPast && past == 0 {

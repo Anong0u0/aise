@@ -101,11 +101,11 @@ func (d *desk) handle(msg tea.Msg) tea.Cmd {
 		if msg.generation != d.generation {
 			return nil
 		}
-		tops := d.tops
+		tops, view := d.tops, d.view
 		d.answers(msg.convos, msg.stored)
 		if cur := d.cur; d.searching() {
 			if d.search(d.query); d.cur == cur {
-				d.tops = tops
+				d.tops, d.view = tops, view
 			}
 		}
 		return d.fetch()
@@ -248,6 +248,8 @@ func (d *desk) command(key string) tea.Cmd {
 		case d.query != "":
 			d.swap(func() { d.search("") })
 			return d.fetch()
+		case d.chartShown():
+			d.toggleChart()
 		case d.peeking():
 			d.tops = [3]offset{}
 		default:
@@ -257,6 +259,15 @@ func (d *desk) command(key string) tea.Cmd {
 		d.turn(atHelp)
 	case "/":
 		d.startFinding()
+	case "tab":
+		if d.cur != nil {
+			d.toggleChart()
+		}
+	case "v":
+		if d.chartShown() {
+			d.alone = !d.alone
+			d.remember()
+		}
 	case "t":
 		d.only = d.nextTool()
 		d.remember()
@@ -298,7 +309,7 @@ func (d *desk) command(key string) tea.Cmd {
 		switch {
 		case d.searching():
 			d.note = tr("搜尋結果照對上的地方排，清掉搜尋再換", "Results are grouped by where they match. Clear the search first")
-		default:
+		case !d.chartShown():
 			d.byProj = !d.byProj
 			d.remember()
 			d.regroup()
@@ -312,8 +323,9 @@ func (d *desk) command(key string) tea.Cmd {
 	return nil
 }
 
+// 搜尋無結果時，作息圖仍列出全部對話，切進對話欄也保留圖上的選取。
 func (d *desk) hasSelection() bool {
-	return d.cur != nil && len(d.found) > 0
+	return d.cur != nil && (len(d.found) > 0 || d.charting())
 }
 
 // act 是要先選中一段對話才能做的事
@@ -326,7 +338,7 @@ func (d *desk) act(key string) tea.Cmd {
 		d.note = tr("這段正在刪除", "This session is being deleted")
 		return nil
 	}
-	if g := d.foldedHere(); g != nil && slices.Contains([]string{"enter", "space", "right", "l"}, key) {
+	if g := d.foldedHere(); g != nil && !d.chartShown() && slices.Contains([]string{"enter", "space", "right", "l"}, key) {
 		d.list = listView{}
 		d.fold(g.name)
 		return nil
@@ -364,6 +376,14 @@ func (d *desk) act(key string) tea.Cmd {
 		return nil
 	case "space":
 		d.focusOn(onTalk)
+		return nil
+	}
+	if d.chartShown() {
+		move := map[string]string{"up": "up", "k": "up", "down": "down", "j": "down", "left": "left", "h": "left", "right": "right", "l": "right",
+			"pgup": "pgup", "pgdown": "pgdown", "home": "home", "g": "home", "end": "end", "G": "end"}[key]
+		if move != "" {
+			d.walk(move)
+		}
 		return nil
 	}
 	order := d.steps()
@@ -435,9 +455,23 @@ func (d *desk) nextTool() string {
 	return names[(slices.Index(names, d.only)+1)%len(names)]
 }
 
+// toggleChart 換清單和作息圖。找東西時只是換個方式看結果，不記下來
+func (d *desk) toggleChart() {
+	d.swap(func() {
+		shown := d.chartShown()
+		if d.focus = onList; d.searching() {
+			d.chartFound = !shown
+		} else {
+			d.inChart = !shown
+			d.remember()
+		}
+	})
+	d.view = chartView{top: d.view.top}
+}
+
 func (d *desk) startFinding() {
 	d.swap(func() {
-		d.mode, d.focus = finding, onList
+		d.mode, d.focus, d.chartFound = finding, onList, false
 		d.field.SetValue(d.query)
 	})
 }

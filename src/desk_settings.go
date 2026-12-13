@@ -11,6 +11,8 @@ type action struct{ name, key, zh, en string }
 
 var actions = []action{
 	{"find", "/", "找", "Find"},
+	{"chart", "tab", "作息圖", "Timeline"},
+	{"only", "v", "作息圖只看選中那段", "Timeline of this session only"},
 	{"project", "p", "依專案、依時間", "By project, by time"},
 	{"tool", "t", "換一家工具", "Switch tool"},
 	{"unnamed", "u", "列出未命名的", "List unnamed sessions"},

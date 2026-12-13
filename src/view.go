@@ -30,7 +30,7 @@ func (d *desk) resize(w, h int) {
 	if talk == 0 {
 		d.tops[onTalk].peek = false
 	}
-	d.heads, d.pages, d.dirty = map[string]headline{}, [4]page{}, true
+	d.heads, d.plan, d.pages, d.dirty = map[string]headline{}, nil, [4]page{}, true
 }
 
 const minWidth, minHeight = 40, 12
@@ -126,10 +126,24 @@ func (d *desk) paintBeats() {
 	}
 }
 
+// charting 是回到最左邊時看的是作息圖。找東西時先看清單，按 Tab 才看找到的那些的作息圖
+func (d *desk) charting() bool {
+	if d.searching() || d.mode == finding {
+		return d.chartFound
+	}
+	return d.inChart
+}
+
+func (d *desk) chartShown() bool {
+	return d.charting() && d.cur != nil && d.focus == onList && !d.mode.paged()
+}
+
 func (d *desk) paintBody(f *frame) {
 	rule, ink := []rune(strings.Repeat("─", d.w)), f.ink[inkRule]
 	wide := d.mode.paged()
 	switch {
+	case d.chartShown():
+		d.paintChart(f)
 	case wide && f.talk == 0: // 窄視窗佔滿
 		d.paintWide(f, 0, d.w)
 	case f.talk == 0 && d.focus != onList:

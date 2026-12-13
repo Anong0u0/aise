@@ -14,6 +14,15 @@ import (
 	"time"
 )
 
+func (r reply) opening() string {
+	for l := range strings.SplitSeq(r.text, "\n") {
+		if l = oneLine(strings.TrimLeft(emphasis.Replace(l), "# ")); l != "" {
+			return l
+		}
+	}
+	return ""
+}
+
 // said 是你說過的一句。只記得順序的(agy)，at 是零
 type said struct {
 	at   time.Time

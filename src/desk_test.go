@@ -278,6 +278,24 @@ func TestDeleteInBackground(t *testing.T) {
 	}
 }
 
+// 切換過的看法，下次打開照舊
+func TestRemember(t *testing.T) {
+	e := newEnv(t)
+	e.claude("a", "cli")
+	e.claude("b", "sdk-cli")
+	must(t, e.hub.SetName("claude:a", "甲"))
+	look := func(d *desk) string {
+		return fmt.Sprint(d.only, d.unnamed, d.auto, d.byProj, d.inChart, d.alone, " ", listed(d))
+	}
+	d := newDesk(e.hub)
+	for _, keys := range []string{"t", "u", "a", "p", "tab", "v", "esc", "u"} {
+		press(d, keys)
+		if got := newDesk(e.hub); look(got) != look(d) {
+			t.Fatalf("按 %s 後重開 = %s，原本 %s", keys, look(got), look(d))
+		}
+	}
+}
+
 func TestInput(t *testing.T) {
 	for _, c := range []struct {
 		keys string
@@ -410,6 +428,57 @@ func deskFits(t *testing.T) {
 	}
 }
 
+// 作息圖：↓ 一直往下、不跳過有名字的列，反方向一定回得來
+func TestChartWalk(t *testing.T) {
+	for seed := range uint64(20) {
+		d := fakeDesk(t, 30, seed)
+		d.resize(181, 53)
+		press(d, "tab", "home")
+		d.draw()
+		for step := 0; ; step++ {
+			p, room := d.chart()
+			from, top := d.foothold(p), d.view.top
+			named := map[int]bool{}
+			for _, b := range d.stops(p) {
+				named[b.y] = true
+			}
+			was := d.cur
+			press(d, "down")
+			d.draw()
+			if d.cur == was {
+				if d.view.top <= top && top < p.tall-room {
+					t.Fatalf("第 %d 組第 %d 步：↓ 沒有反應", seed, step)
+				}
+				if d.view.top >= p.tall-room {
+					break
+				}
+				continue
+			}
+			to := d.foothold(p)
+			for y := from.y + 1; y < to.y; y++ {
+				if named[y] && p.window(top, room)(from.y) {
+					t.Fatalf("第 %d 組第 %d 步：從第 %d 列跳到 %d，略過 %d", seed, step, from.y, to.y, y)
+				}
+			}
+			if to.y <= from.y {
+				t.Fatalf("第 %d 組第 %d 步：↓ 從 %d 走到 %d", seed, step, from.y, to.y)
+			}
+			for _, pair := range [][2]string{{"up", "down"}, {"right", "left"}, {"left", "right"}} {
+				here := d.cur
+				press(d, pair[0])
+				d.draw()
+				if d.cur == here {
+					continue
+				}
+				if press(d, pair[1]); d.cur != here {
+					t.Fatalf("第 %d 組第 %d 步：%s 再 %s 沒有回來", seed, step, pair[0], pair[1])
+				}
+				d.draw()
+			}
+		}
+	}
+}
+
 func TestFocusWaitsForInput(t *testing.T) {
 	e := newEnv(t)
 	e.claude("one", "cli")
@@ -487,7 +556,7 @@ func TestReleaseTUIRegressions(t *testing.T) {
 	}
 	english = false
 
-	// 在 onTalk 縮窄到 0 筆按 Enter 不接續錯對話
+	// 0 筆搜尋進作息圖可操作；在 onTalk 縮窄到 0 筆按 Enter 不接續錯對話
 	e := newEnv(t)
 	e.claude("a", "cli")
 	e.claude("b", "cli")
@@ -495,7 +564,24 @@ func TestReleaseTUIRegressions(t *testing.T) {
 	writeJSONL(t, filepath.Join(e.home, ".claude/history.jsonl"), m{"sessionId": "b", "timestamp": time.Now().UnixMilli(), "display": "帆船"})
 	d2 := newDesk(e.hub)
 	d2.resize(120, 36)
-	press(d2, "u", "/", "帆船", "enter", "right", "u")
+	press(d2, "u", "/", "zzzzzz", "enter", "tab")
+	if !d2.chartShown() {
+		t.Fatal("should show chart on 0 search results")
+	}
+	press(d2, "space")
+	if d2.focus != onTalk {
+		t.Fatal("space in 0-match chart should open talk column")
+	}
+	selected := d2.cur.s.Key()
+	press(d2, "[", "]")
+	if d2.cur.s.Key() != selected || press(d2, "i") == nil {
+		t.Fatal("cannot copy the selected ID from the 0-match chart's talk column")
+	}
+	press(d2, "n")
+	if d2.mode != naming || d2.target.Key() != selected {
+		t.Fatal("cannot name the selected session from the 0-match chart's talk column")
+	}
+	press(d2, "esc", "esc", "tab", "esc", "/", "帆船", "enter", "right", "u")
 	if d2.focus != onList {
 		t.Fatalf("focus stayed %v after search shrank to 0", d2.focus)
 	}

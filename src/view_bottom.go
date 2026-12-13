@@ -115,6 +115,9 @@ func pressOf(label string) string {
 
 func (d *desk) hints() []hint {
 	list := tr("回清單", "list")
+	if d.charting() {
+		list = tr("回作息圖", "timeline")
+	}
 	switch {
 	case d.mode == finding:
 		return []hint{{"", "↑↓", tr("換一段", "move"), 0}, {"", "Enter", tr("不再打字", "stop typing"), 1}, {"", "Esc", tr("清掉搜尋", "clear search"), 0}}
@@ -128,6 +131,25 @@ func (d *desk) hints() []hint {
 		return out
 	case d.focus == onPast:
 		return []hint{{"", "Enter", tr("接續", "resume"), 1}, {"", "↑↓", tr("捲動", "scroll"), 0}, {"", "←", tr("回中間", "back"), 0}, {"", "Esc", list, 1}}
+	case d.chartShown():
+		only := tr("只看這段", "this one only")
+		if d.alone {
+			only = tr("看全部對話", "all sessions")
+		}
+		out := []hint{
+			{"resume", "Enter", tr("接續", "resume"), 0},
+			{"move", "↑↓←→", tr("往那個方向走", "move"), 2},
+			{"read", tr("空白", "Space"), tr("看內容", "read"), 2},
+			{"only", "v", only, 1},
+			{"timeline", "Tab", tr("回清單", "list"), 0},
+			{"find", "/", tr("找", "find"), 2},
+			{"help", "?", tr("全部按鍵", "all keys"), 1},
+			{"quit", "q", tr("離開", "quit"), 1},
+		}
+		if d.searching() {
+			out = append(out, hint{"", "Esc", tr("清掉搜尋", "clear search"), 0})
+		}
+		return out
 	case d.searching():
 		unnamed, auto := tr("只看命名", "named only"), tr("含自動化", "+ automated")
 		if d.scope() == namedSessions {
@@ -141,6 +163,7 @@ func (d *desk) hints() []hint {
 			{"move", "↑↓", tr("換一段", "move"), 4},
 			{"read", "→", tr("看內容", "read"), 2},
 			{"group", "[ ]", tr("跳組", "next group"), 3},
+			{"timeline", "Tab", tr("作息圖", "timeline"), 2},
 			{"find", "/", tr("改搜尋", "edit search"), 1},
 			{"name", "n", tr("命名", "name"), 2},
 			{"copyID", "i", tr("複製 ID", "copy ID"), 3},
@@ -170,6 +193,7 @@ func (d *desk) listHints() []hint {
 		{"move", "↑↓", tr("換一段", "move"), 4},
 		{"read", "→", right, 2},
 		{"fold", "←", tr("收起", "fold"), 5},
+		{"timeline", "Tab", tr("作息圖", "timeline"), 1},
 		{"find", "/", tr("找", "find"), 1},
 		{"name", "n", tr("命名", "name"), 1},
 		{"copyID", "i", tr("複製 ID", "copy ID"), 3},
@@ -298,7 +322,7 @@ func (d *desk) helpLines(w int) []line {
 		keys [][2]string
 	}{
 		{tr("選一段", "Pick a session"), [][2]string{{"↑ ↓ / j k", tr("換一段", "move")}, {"[ ]", tr("跳到上一組、下一組", "previous or next group")}, {"← →", tr("收起這一組、展開", "fold this group, unfold it")}, {"PgUp PgDn", tr("一次多跳幾段", "jump several at once")}, {"g G", tr("第一段、最後一段", "first, last")}, {"/", fmt.Sprintf(tr("找：名稱、你說過的、它回的，搜中按 %s / %s 換範圍；直接打中文也行", "find in names, your messages, replies; %s / %s change scope"), d.label("u"), d.label("a"))}, {"Esc", tr("清掉搜尋", "clear search")}}},
-		{tr("看", "View"), [][2]string{{"→", tr("進到中間那欄，再按一次到右邊；↑ ↓ 捲動", "go to the middle column, again for the right one; ↑ ↓ scroll")}, {"←", tr("回上一欄", "back one column")}, {"p", tr("依專案、依時間", "by project, by time")}, {"t", tr("換一家工具", "switch tool")}, {"u", tr("列出未命名的", "list unnamed sessions")}, {"a", fmt.Sprintf(tr("列出自動化的（先按 %s）", "list automated sessions (after %s)"), d.label("u"))}, {"r", tr("重讀", "reload")}}},
+		{tr("看", "View"), [][2]string{{"→", tr("進到中間那欄，再按一次到右邊；↑ ↓ 捲動", "go to the middle column, again for the right one; ↑ ↓ scroll")}, {"←", tr("回上一欄", "back one column")}, {"Tab", tr("作息圖，再按一次回清單", "timeline, again for the list")}, {"v", tr("作息圖只看選中那段", "timeline of this session only")}, {"p", tr("依專案、依時間", "by project, by time")}, {"t", tr("換一家工具", "switch tool")}, {"u", tr("列出未命名的", "list unnamed sessions")}, {"a", fmt.Sprintf(tr("列出自動化的（先按 %s）", "list automated sessions (after %s)"), d.label("u"))}, {"r", tr("重讀", "reload")}}},
 		{tr("做", "Do"), [][2]string{{"Enter", tr("接續這段對話", "resume this session")}, {"n", tr("命名", "name")}, {"i", tr("查看並複製 ID，也可以直接點 ID", "show and copy the session ID, or click it")}, {"d", tr("拿掉名字", "remove the name")}, {"D", tr("永久刪除", "delete for good")}, {"I", tr("忽略，之後不再列出", "ignore, never list again")}, {"q", tr("離開", "quit")}}},
 		{tr("打字時", "While typing"), [][2]string{{"← →", tr("移動游標，加 Ctrl 一次一個詞", "move the cursor, with Ctrl by word")}, {"Home End", tr("最前面、最後面", "start, end")}, {"Ctrl+W", tr("刪掉前一個詞", "delete the previous word")}, {"Ctrl+U", tr("刪到最前面", "delete to the start")}, {"Ctrl+K", tr("刪到最後面", "delete to the end")}}},
 	} {
