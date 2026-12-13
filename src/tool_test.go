@@ -40,6 +40,8 @@ func TestMain(m *testing.M) {
 	switch os.Getenv("AISE_FAKE") {
 	case "":
 		os.Exit(m.Run())
+	case "acp":
+		playACP()
 	case "log":
 		self, _ := os.Executable()
 		os.WriteFile(self+".log", []byte(strings.Join(os.Args[1:], " ")), 0o644)
@@ -355,6 +357,10 @@ func TestUnreadable(t *testing.T) {
 			d.reread()
 			if strings.Contains(screen(d), "有對話讀不到") {
 				t.Error("同一個原因不該每次重讀都再說")
+			}
+			press(d, "r")
+			if !strings.Contains(screen(d), "有對話讀不到") {
+				t.Error("手動重讀應該再說一次")
 			}
 		})
 	}

@@ -60,8 +60,9 @@ func NewHub(home string) *Hub {
 		"claude": dataHomes(home, "claude", claudeEnv, "projects", h.conf.Folders["claude"]),
 		"codex":  dataHomes(home, "codex", codexEnv, "sessions", h.conf.Folders["codex"]),
 	}
-	h.tools = []tool{&claudeTool{home: home, dirs: h.dirs["claude"]}, newCodexTool(home, h.dirs["codex"]), &agyTool{home: home}}
-	h.err = h.readSaved()
+	h.tools = append([]tool{&claudeTool{home: home, dirs: h.dirs["claude"]}, newCodexTool(home, h.dirs["codex"]), &agyTool{home: home}}, acpTools(home)...)
+	_, err := readMap[acpSpec](addedPath(home))
+	h.err = errors.Join(h.readSaved(), err)
 	return h
 }
 

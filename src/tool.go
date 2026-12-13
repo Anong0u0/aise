@@ -4,13 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
-// tool 是一家 CLI，名字就是它的指令。claude、codex、agy 各有專屬的讀法
+// tool 是一家 CLI，名字就是它的指令。claude、codex、agy 各有專屬的讀法，其他的走 ACP
 type tool interface {
 	name() string
 	sessions(sel selection, refresh bool) ([]Session, error) // 出錯時仍給讀得到的
@@ -89,6 +91,8 @@ type look struct {
 
 var looks = map[string]look{
 	"claude": {"C", hex("ffaf00")}, "codex": {"X", hex("e07fe0")}, "agy": {"A", hex("6ea8fe")},
+	"omp": {"O", hex("5ad1c8")}, "copilot": {"P", hex("a8d86a")}, "opencode": {"E", hex("f2e06b")}, "qwen": {"Q", hex("a99cff")},
+	"goose": {"G", hex("d9c7a8")},
 }
 
 // lookOf 給沒配過的工具第一個字母，顏色照名字固定挑一個
@@ -101,3 +105,5 @@ func lookOf(tool string) look {
 	sum.Write([]byte(tool))
 	return look{strings.ToUpper(tool[:1]), inks[sum.Sum32()%uint32(len(inks))]}
 }
+
+func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }

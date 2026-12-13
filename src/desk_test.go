@@ -479,6 +479,63 @@ func TestChartWalk(t *testing.T) {
 	}
 }
 
+func TestFocusRefresh(t *testing.T) {
+	e := newEnv(t)
+	e.claude("one", "cli")
+	const key = "claude:one"
+	must(t, e.hub.SetName(key, "名字一"))
+	d := newDesk(e.hub)
+	d.search("名字")
+	d.focus, d.tops[onTalk] = onTalk, offset{top: 7, set: true}
+	d.list = listView{top: 2, loose: true, around: key}
+	old, gen, tops, list := d.cur, d.generation, d.tops, d.list
+	d.lastAsk = time.Now()
+	asked := d.lastAsk
+	must(t, e.hub.SetName(key, "名字二"))
+	d.Update(tea.FocusMsg{})
+	if d.refreshPending || d.generation != gen {
+		t.Fatal("initial focus triggered a reload")
+	}
+	for range 3 {
+		d.Update(tea.BlurMsg{})
+		d.Update(tea.FocusMsg{})
+	}
+	if !d.refreshTimer || !d.refreshPending || d.generation != gen {
+		t.Fatal("focus changes during cooldown should queue a single refresh")
+	}
+	d.Update(tea.BlurMsg{})
+	d.lastReload = time.Now().Add(-refreshCooldown)
+	d.Update(refreshMsg{})
+	if d.generation != gen {
+		t.Fatal("reloaded while blurred")
+	}
+	d.Update(tea.FocusMsg{})
+	if d.generation != gen+1 || d.cur.name != "名字二" || d.refreshPending || d.sweepUntil <= d.t || d.lastAsk != asked {
+		t.Fatal("expected one visible local refresh without querying ACP again")
+	}
+	if d.focus != onTalk || d.tops != tops || d.list != list || d.query != "名字" || d.cur.s.Key() != key {
+		t.Fatal("lost reading position or search")
+	}
+	d.Update(repliesMsg{gen, []*convo{old}, []storedReply{{mark: "stale"}}})
+	if d.talks.replies[key].mark == "stale" {
+		t.Fatal("old reply replaced the fresh one")
+	}
+	d.Update(tea.BlurMsg{})
+	d.Update(tea.FocusMsg{})
+	press(d, "r")
+	d.Update(refreshMsg{})
+	if d.generation != gen+2 || d.refreshPending || d.lastAsk == asked {
+		t.Fatal("manual refresh should run immediately and consume the queued one")
+	}
+	d.leaving = true
+	d.Update(tea.BlurMsg{})
+	d.Update(resumedMsg{key: key})
+	d.Update(tea.FocusMsg{})
+	if d.generation != gen+3 || d.refreshPending {
+		t.Fatal("returning from a session should refresh exactly once")
+	}
+}
+
 func TestFocusWaitsForInput(t *testing.T) {
 	e := newEnv(t)
 	e.claude("one", "cli")

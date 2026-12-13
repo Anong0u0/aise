@@ -107,7 +107,7 @@ type desk struct {
 	pending    []*convo // 還沒讀回覆的
 
 	generation                   uint64 // 換過清單後，前一批回覆不再寫入快取
-	lastReload                   time.Time
+	lastReload, lastAsk          time.Time
 	refreshPending, refreshTimer bool
 
 	mode       deskMode
@@ -128,6 +128,7 @@ type desk struct {
 	note       string  // 最底下那列的訊息，按任何鍵就消失
 	told       string  // 底列說過哪些對話讀不到，同一個原因不重複說
 	deleting   map[string]bool
+	asking     map[string]bool // 正在背景問的工具
 	quitting   bool
 	leaving    bool // 正要把終端機交給接續的程式
 
@@ -156,7 +157,7 @@ type desk struct {
 
 func newDesk(hub *Hub) *desk {
 	sow()
-	d := &desk{hub: hub, talks: newTalks(hub.dirs), dir: 1, turnedAt: -9, atNow: true, trail: map[*convo]float64{}, touched: time.Now()}
+	d := &desk{hub: hub, talks: newTalks(hub.dirs), dir: 1, turnedAt: -9, atNow: true, trail: map[*convo]float64{}, asking: map[string]bool{}, touched: time.Now()}
 	d.recall()
 	d.reload(d.scope(), "")
 	d.sun = sun{from: .05, to: hourOf(d.skyTime()), pull: 4.6} // 打開時太陽從午夜走到那一刻

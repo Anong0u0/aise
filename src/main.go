@@ -12,8 +12,11 @@ import (
 )
 
 func usage() string {
-	return tr(`aise                  AI 對話一覽：claude、codex、agy。Enter 接續、n 命名、i 複製 ID、? 看全部按鍵
+	return tr(`aise                  AI 對話一覽：claude、codex、agy，和有裝的 omp、copilot、opencode、qwen、
+                      goose、grok、vibe。Enter 接續、n 命名、i 複製 ID、? 看全部按鍵
 aise list             以 TSV 列出(工具、id、更新時間、執行中、自訂名、標題、目錄)，含自動化 session
+aise add <工具> [參數]  加別的工具，要支援 ACP 才行。參數是啟動 ACP 用的，不寫就自己從 --help 找
+aise remove <工具>    不再列出這個工具，用 aise add 加回來
 aise --version        版本
 
 設定檔 ~/.config/aise/config.json，每一項都可以不寫：
@@ -24,8 +27,11 @@ aise --version        版本
   "sky": "now"                             頂欄時間照現在走
   "keys": {"name": "m"}                    改過的按鍵
   "hints": ["find", "name", "quit"]        底列要顯示的提示與順序，[] 是全部隱藏`,
-		`aise                     AI sessions at a glance: claude, codex and agy. Enter resumes, n names, i copies the ID, ? shows all keys
+		`aise                     AI sessions at a glance: claude, codex, agy, plus omp, copilot, opencode, qwen,
+                         goose, grok and vibe when installed. Enter resumes, n names, i copies the ID, ? shows all keys
 aise list                print as TSV (tool, id, updated, running, name, title, folder), automated sessions included
+aise add <tool> [args]   add another tool that supports ACP; args start it in ACP mode, found from --help if omitted
+aise remove <tool>       stop listing a tool; aise add brings it back
 aise --version           print the version
 
 Config file ~/.config/aise/config.json, every key is optional:
@@ -100,6 +106,13 @@ func Main() {
 		}
 	case wantsHelp(args):
 		fmt.Println(usage())
+	case args[0] == "add" && len(args) > 1:
+		addMain(home, args[1:])
+	case args[0] == "remove" && len(args) == 2:
+		if err := removeTool(home, args[1]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case args[0] == "list" && len(args) == 1:
 		hub := openHub(home)
 		defer hub.Close()

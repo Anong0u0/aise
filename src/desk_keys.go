@@ -5,6 +5,7 @@ import (
 	"math"
 	"os/exec"
 	"slices"
+	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -12,7 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-func (d *desk) Init() tea.Cmd { return tea.Batch(d.fetch(), nextMinute()) }
+func (d *desk) Init() tea.Cmd { return tea.Batch(d.fetch(), nextMinute(), d.ask("")) }
 
 type (
 	frameMsg   struct{}
@@ -21,6 +22,11 @@ type (
 	resumedMsg struct {
 		key string
 		err error
+	}
+	askedMsg struct {
+		tool    string
+		changed bool
+		err     error
 	}
 	leaveMsg struct {
 		cmd  *exec.Cmd
@@ -122,7 +128,10 @@ func (d *desk) handle(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			d.note = fmt.Sprintf(tr("接續結束（%v）", "Session ended (%v)"), msg.err)
 		}
-		return d.fetch()
+		tool, _, _ := strings.Cut(msg.key, ":")
+		return tea.Batch(d.fetch(), d.ask(tool))
+	case askedMsg:
+		return d.asked(msg)
 	case deletedMsg:
 		return d.deleted(msg)
 	case tea.PasteMsg:
@@ -316,7 +325,7 @@ func (d *desk) command(key string) tea.Cmd {
 		}
 	case "r":
 		d.note = tr("已重讀", "Reloaded")
-		return d.refresh()
+		return d.refresh(true)
 	default:
 		return d.act(key)
 	}
@@ -441,11 +450,13 @@ func (d *desk) act(key string) tea.Cmd {
 	return nil
 }
 
-// toolChoices 是可選的工具清單（空字串代表全部）
+// toolChoices 是可選的工具清單（空字串代表全部）；一段都沒有的 ACP 工具不算
 func (d *desk) toolChoices() []string {
 	names := []string{""}
 	for _, t := range d.hub.tools {
-		names = append(names, t.name())
+		if a, ok := t.(*acpTool); !ok || a.count() > 0 {
+			names = append(names, t.name())
+		}
 	}
 	return names
 }

@@ -289,6 +289,7 @@ func TestBrokenSavedFiles(t *testing.T) {
 	for path, change := range map[string]func() error{
 		e.hub.namesPath():   func() error { return e.hub.SetName("codex:b", "乙") },
 		e.hub.ignoredPath(): func() error { return e.hub.Ignore("codex:b") },
+		addedPath(e.home):   func() error { return removeTool(e.home, "qwen") },
 	} {
 		must(t, os.WriteFile(path, []byte(broken), 0o600))
 		if err := change(); err == nil || !strings.Contains(err.Error(), path) || readFile(t, path) != broken {

@@ -21,12 +21,19 @@ func (d *desk) refreshOnFocus() tea.Cmd {
 		d.refreshTimer = true
 		return tea.Tick(wait, func(time.Time) tea.Msg { return refreshMsg{} })
 	}
-	return d.refresh()
+	return d.refresh(false)
 }
 
-func (d *desk) refresh() tea.Cmd {
+func (d *desk) refresh(manual bool) tea.Cmd {
+	if manual {
+		d.told = ""
+	}
 	d.reread()
 	d.startSweep()
+	// ACP 需要另開各工具的程序，快速切換時只讀它們的本機快取。
+	if manual || time.Since(d.lastAsk) >= 30*time.Second {
+		return tea.Batch(d.fetch(), d.ask(""))
+	}
 	return d.fetch()
 }
 
@@ -43,6 +50,37 @@ func (d *desk) reread() {
 	if view.on != nil && view.on.c == cur {
 		d.view.on = &bar{c: d.cur, day: view.on.day}
 	}
+}
+
+// ask 在背景向 ACP 的工具問有沒有新的對話；only 是只問那一家，空的是每家都問
+func (d *desk) ask(only string) tea.Cmd {
+	if only == "" {
+		d.lastAsk = time.Now()
+	}
+	var cmds []tea.Cmd
+	for _, t := range d.hub.tools {
+		if t, ok := t.(*acpTool); ok && (only == "" || t.cli == only) && !d.asking[t.cli] {
+			d.asking[t.cli] = true
+			cmds = append(cmds, func() tea.Msg {
+				changed, err := t.ask()
+				return askedMsg{t.cli, changed, err}
+			})
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+// asked 有新的才重排清單；正在看的那段留在原地
+func (d *desk) asked(msg askedMsg) tea.Cmd {
+	delete(d.asking, msg.tool)
+	if msg.err != nil && msg.err != errNoTool && msg.err != errNoList {
+		d.note, d.dirty = fmt.Sprintf(tr("%s 的對話沒有更新：%v", "Couldn't update %s sessions: %v"), msg.tool, msg.err), true
+	}
+	if !msg.changed {
+		return nil
+	}
+	d.reread()
+	return d.fetch()
 }
 
 func (d *desk) named() tea.Cmd {
