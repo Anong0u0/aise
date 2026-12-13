@@ -1,0 +1,109 @@
+package src
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
+	"golang.org/x/sys/windows"
+)
+
+func fileID(os.FileInfo) identity { return identity{} }
+
+func lockFile(f *os.File) error {
+	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, math.MaxUint32, math.MaxUint32, new(windows.Overlapped))
+}
+
+func lockHeld(f *os.File) bool {
+	err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_FAIL_IMMEDIATELY, 0, math.MaxUint32, math.MaxUint32, new(windows.Overlapped))
+	return errors.Is(err, windows.ERROR_LOCK_VIOLATION)
+}
+
+// localPath 是 file:// 網址裡的路徑：/C:/x 換成 C:\x
+func localPath(p string) string { return filepath.FromSlash(strings.TrimPrefix(p, "/")) }
+
+// display 讓畫面元件不要用 Tab 移動游標：它在右邊界會多送一個 Tab，Windows 10 的主控台會因此跳到下一列，
+// 之後的更新全部錯一列。元件看到 TERM 開頭是 linux 就不用 Tab；後面多加字，才不會連主控台不認得的
+// HPA 也跟著啟用。顏色照原本的環境判斷
+func display() []tea.ProgramOption {
+	return []tea.ProgramOption{
+		tea.WithEnvironment(append(os.Environ(), "TERM=linux_no_tab")),
+		tea.WithColorProfile(colorprofile.Detect(os.Stdout, os.Environ())),
+	}
+}
+
+func systemLang() string {
+	langs, _ := windows.GetUserPreferredUILanguages(windows.MUI_LANGUAGE_NAME)
+	if len(langs) == 0 {
+		return ""
+	}
+	return langs[0]
+}
+
+func isBatch(path string) bool {
+	ext := filepath.Ext(path)
+	return strings.EqualFold(ext, ".cmd") || strings.EqualFold(ext, ".bat")
+}
+
+// quoteBatchArg 用雙引號包住已驗證不含引號與百分比的參數，尾端反斜線加倍以免跳脫結尾引號。
+func quoteBatchArg(s string) string {
+	slashes := 0
+	for i := len(s) - 1; i >= 0 && s[i] == '\\'; i-- {
+		slashes++
+	}
+	if slashes == 0 {
+		return `"` + s + `"`
+	}
+	return `"` + s + strings.Repeat(`\`, slashes) + `"`
+}
+
+// prepareCmd 保護透過 .cmd/.bat（如 npm wrapper）啟動的外部指令，避免 cmd.exe 展開元字元造成命令注入。
+func prepareCmd(cmd *exec.Cmd) error {
+	if cmd.Err != nil {
+		return nil
+	}
+	// argv[0] 含路徑但省略副檔名（如 C:\...\npm\codex）時，exec.Command 不會先補 .cmd，需自行解析。
+	path := cmd.Path
+	if !isBatch(path) {
+		resolved, err := exec.LookPath(path)
+		if err != nil || !isBatch(resolved) {
+			return nil
+		}
+		path = resolved
+	}
+	if strings.ContainsAny(path, "\r\n\x00\"%") {
+		return fmt.Errorf(tr("批次檔路徑含不安全字元：%q", "unsafe character in batch path: %q"), path)
+	}
+	for _, arg := range cmd.Args[1:] {
+		if strings.ContainsAny(arg, "\r\n\x00\"%!") {
+			return fmt.Errorf(tr("批次檔參數含不安全字元：%q", "unsafe character in batch argument: %q"), arg)
+		}
+	}
+	sysDir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return err
+	}
+	cmdExe := filepath.Join(sysDir, "cmd.exe")
+	var b strings.Builder
+	b.WriteString(quoteBatchArg(cmdExe))
+	b.WriteString(` /d /s /c "`)
+	b.WriteString(quoteBatchArg(path))
+	for _, arg := range cmd.Args[1:] {
+		b.WriteByte(' ')
+		b.WriteString(quoteBatchArg(arg))
+	}
+	b.WriteByte('"')
+	cmd.Path = cmdExe
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CmdLine = b.String()
+	return nil
+}

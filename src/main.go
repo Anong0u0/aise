@@ -1,0 +1,110 @@
+package src
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"runtime/debug"
+	"strings"
+	"unicode"
+)
+
+func usage() string {
+	return tr(`aise list             以 TSV 列出(工具、id、更新時間、執行中、自訂名、標題、目錄)，含自動化 session
+aise --version        版本
+
+設定檔 ~/.config/aise/config.json，每一項都可以不寫：
+  "lang": "zh"                             介面語言，zh 或 en，不寫就看系統語言
+  "folders": {"claude": ["~/work/claude"]}  claude、codex 另外放對話的資料夾；~/.claude-工作 這類慣用的位置會自己找`,
+		`aise list                print as TSV (tool, id, updated, running, name, title, folder), automated sessions included
+aise --version           print the version
+
+Config file ~/.config/aise/config.json, every key is optional:
+  "lang": "en"                             interface language, zh or en; defaults to the system language
+  "folders": {"claude": ["~/work/claude"]}  more claude or codex data folders; usual ones like ~/.claude-work are found for you`)
+}
+
+// version 是 go install 或在打了標籤的 repo 裡編譯時，go 自己寫進去的版本
+func version() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		return info.Main.Version
+	}
+	return "unknown"
+}
+
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+func isHelp(s string) bool { return s == "-h" || s == "--help" }
+
+func wantsHelp(args []string) bool {
+	switch len(args) {
+	case 1:
+		return isHelp(args[0]) || args[0] == "help"
+	case 2:
+		return isHelp(args[0]) || isHelp(args[1])
+	}
+	return false
+}
+
+func openHub(home string) *Hub {
+	hub := NewHub(home)
+	if hub.err != nil {
+		fmt.Fprintln(os.Stderr, "aise:", hub.err)
+		os.Exit(1)
+	}
+	return hub
+}
+
+func Main() {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	cfg, err := readConfig(home)
+	english = wantEnglish(cfg.Lang)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "aise:", err)
+		os.Exit(1)
+	}
+	args := os.Args[1:]
+	switch {
+	case len(args) == 0:
+		fmt.Println(usage())
+	case wantsHelp(args):
+		fmt.Println(usage())
+	case args[0] == "list" && len(args) == 1:
+		hub := openHub(home)
+		defer hub.Close()
+		out := bufio.NewWriter(os.Stdout)
+		defer out.Flush()
+		hub.load(exportSessions, true)
+		for _, s := range hub.Sessions {
+			run := ""
+			if s.Running {
+				run = "*"
+			}
+			fmt.Fprintln(out, strings.Join([]string{s.Tool, s.ID, s.Updated.Local().Format("2006-01-02 15:04"), run,
+				hub.DisplayName(s), clean(clip(s.Title, 80)), s.Cwd}, "\t"))
+		}
+		if note := hub.unreadNote(""); note != "" {
+			out.Flush()
+			fmt.Fprintln(os.Stderr, "aise:", note)
+			if len(hub.Sessions) == 0 { // 有列出一些時算成功，接 aise list 的程式才不會整份不要
+				os.Exit(1)
+			}
+		}
+	case args[0] == "--version" && len(args) == 1:
+		fmt.Println("aise", version())
+	default:
+		fmt.Fprintln(os.Stderr, usage())
+		os.Exit(2)
+	}
+}

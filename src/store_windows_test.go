@@ -1,0 +1,90 @@
+package src
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+// 掃毒之類的程式正開著設定檔時，還是存得進去
+func TestReplaceOpenFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "names.json")
+	must(t, os.WriteFile(path, []byte("{}"), 0o644))
+	name, err := windows.UTF16PtrFromString(path)
+	must(t, err)
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, 0, 0)
+	must(t, err)
+	defer windows.CloseHandle(h)
+	_, err = update(path, func(m map[string]string) { m["a"] = "b" })
+	must(t, err)
+	if m, err := readMap[string](path); err != nil || m["a"] != "b" {
+		t.Fatal("not replaced")
+	}
+}
+
+// 驗證 .cmd npm wrapper（%*）不會被 cmd.exe 元字元切斷或注入命令
+func TestPrepareCmdBatchEscaping(t *testing.T) {
+	e := newEnv(t)
+	helper := e.fakeCLI("helper", "log")
+	work := filepath.Join(t.TempDir(), "R&D")
+	must(t, os.MkdirAll(work, 0o755))
+	bat := filepath.Join(work, "wrap.cmd")
+	script := "@echo off\r\n\"" + helper + "\" %*\r\n"
+	must(t, os.WriteFile(bat, []byte(script), 0o755))
+
+	pwned := filepath.Join(work, "pwned.txt")
+	for _, target := range []string{bat, strings.TrimSuffix(bat, ".cmd")} {
+		_ = os.Remove(helper + ".log")
+		cmd := exec.Command(target, "resume", "a&echo>pwned.txt", "x|y<z>w^v", `end\`)
+		cmd.Dir = work
+		must(t, prepareCmd(cmd))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("batch %q failed: %v\n%s", target, err, out)
+		}
+		if _, err := os.Stat(pwned); err == nil {
+			t.Fatalf("command injection via %q created pwned.txt", target)
+		}
+		if got, want := readFile(t, helper+".log"), `resume a&echo>pwned.txt x|y<z>w^v end\`; got != want {
+			t.Fatalf("target %q args = %q, want %q", target, got, want)
+		}
+		for _, bad := range []string{`a"&calc`, "%OS%", "a\nb", "!PATH!"} {
+			c := exec.Command(target, bad)
+			if err := prepareCmd(c); err == nil {
+				t.Errorf("target %q should reject unsafe batch arg %q", target, bad)
+			}
+		}
+	}
+}
+
+// Windows 環境變數與 Codex cwd 大小寫無關
+func TestWindowsCaseInsensitiveEnvAndRunning(t *testing.T) {
+	t.Setenv("codex_home", `C:\old`)
+	for _, kv := range withEnv("CODEX_HOME=") {
+		if k, _, _ := strings.Cut(kv, "="); strings.EqualFold(k, "CODEX_HOME") {
+			t.Fatalf("lowercase codex_home not removed: %q", kv)
+		}
+	}
+
+	e := newEnv(t)
+	execDB(t, filepath.Join(e.home, ".codex/state_5.sqlite"),
+		"create table threads (id text primary key,cwd,title,name,first_user_message,source,archived,updated_at,updated_at_ms,rollout_path)",
+		`insert into threads values ('a','C:\Work\Proj','a',null,'','cli',0,10,0,''),('b','C:\Work\Proj','b',null,'','cli',0,20,0,'')`)
+	must(t, e.hub.SetName("codex:a", "甲"))
+	e.hub.tool("codex").(*codexTool).procs = func() []codexProc {
+		return []codexProc{{cwd: `c:\work\proj`, start: time.Unix(0, 0)}}
+	}
+	e.hub.load(namedSessions, true)
+	if byID(e.hub.Sessions)["a"].Running {
+		t.Fatal("newer unnamed session in same case-folded cwd should own running flag")
+	}
+	e.hub.load(browseSessions, true)
+	if by := byID(e.hub.Sessions); !by["b"].Running || by["a"].Running {
+		t.Fatalf("case-folded cwd running mismatch: %+v", by)
+	}
+}
