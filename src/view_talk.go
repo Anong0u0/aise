@@ -297,7 +297,9 @@ func (d *desk) paintText(f *frame, col column, x, w int, k float64) {
 		ls = all[top:]
 	}
 	d.paintLines(f, x, w, k, ls)
-	d.paintScroll(f, x+w-1, &scrollbar{y: d.sky.rows + 3, rows: f.rows, all: len(all), top: top})
+	d.paintScroll(f, x+w-1, &scrollbar{y: d.sky.rows + 3, rows: f.rows, all: len(all), top: top, to: func(top int) {
+		d.tops[col] = offset{top: top, set: true, peek: d.focus != col}
+	}})
 }
 
 func (d *desk) paintTalk(f *frame, x, w int) {

@@ -74,6 +74,7 @@ func (d *desk) paintBox(f *frame, w int, edge rgb, ls []line) {
 	d.beats = d.beats[:0] // 壓暗之後不再一明一暗
 	x, y := (d.w-w)/2, d.sky.rows+max(0, (room-len(ls)-2)/2)
 	b := brush{bg: hex("1b1a21"), alpha: 1}
+	d.spot(spot{x0: x, y0: y, x1: x + w, y1: y + len(ls) + 2})
 	rule := strings.Repeat("─", w-2)
 	for i := range min(room, len(ls)+2) {
 		row := d.canvas.row(y + i)
@@ -325,6 +326,7 @@ func (d *desk) helpLines(w int) []line {
 		{tr("看", "View"), [][2]string{{"→", tr("進到中間那欄，再按一次到右邊；↑ ↓ 捲動", "go to the middle column, again for the right one; ↑ ↓ scroll")}, {"←", tr("回上一欄", "back one column")}, {"Tab", tr("作息圖，再按一次回清單", "timeline, again for the list")}, {"v", tr("作息圖只看選中那段", "timeline of this session only")}, {"p", tr("依專案、依時間", "by project, by time")}, {"t", tr("換一家工具", "switch tool")}, {"u", tr("列出未命名的", "list unnamed sessions")}, {"a", fmt.Sprintf(tr("列出自動化的（先按 %s）", "list automated sessions (after %s)"), d.label("u"))}, {"r", tr("重讀", "reload")}}},
 		{tr("做", "Do"), [][2]string{{"Enter", tr("接續這段對話", "resume this session")}, {"n", tr("命名", "name")}, {"i", tr("查看並複製 ID，也可以直接點 ID", "show and copy the session ID, or click it")}, {"d", tr("拿掉名字", "remove the name")}, {"D", tr("永久刪除", "delete for good")}, {"I", tr("忽略，之後不再列出", "ignore, never list again")}, {"q", tr("離開", "quit")}}},
 		{tr("打字時", "While typing"), [][2]string{{"← →", tr("移動游標，加 Ctrl 一次一個詞", "move the cursor, with Ctrl by word")}, {"Home End", tr("最前面、最後面", "start, end")}, {"Ctrl+W", tr("刪掉前一個詞", "delete the previous word")}, {"Ctrl+U", tr("刪到最前面", "delete to the start")}, {"Ctrl+K", tr("刪到最後面", "delete to the end")}}},
+		{tr("滑鼠", "Mouse"), [][2]string{{tr("點一下", "Click"), tr("選那一段，或進到那一欄", "pick a session, or go to that column")}, {tr("點兩下", "Double-click"), tr("接續那一段", "resume it")}, {tr("點組名", "Click a group"), tr("收起、展開", "fold, unfold")}, {tr("滾輪", "Wheel"), tr("捲滑鼠在的那一欄", "scroll the column under the pointer")}, {tr("拖曳文字", "Drag text"), tr("選起來，放開就複製", "select it; copied on release")}, {tr("拖分隔線", "Drag divider"), tr("改欄寬，點兩下還原", "resize columns, double-click to reset")}, {tr("點鍵名", "Click a key"), tr("等於按那個鍵，這一頁的也可以", "same as pressing it, on this page too")}, {tr("Shift+拖曳", "Shift+drag"), tr("用終端機自己的選取", "use the terminal's own selection")}}},
 	} {
 		if out != nil {
 			out = append(out, nil)

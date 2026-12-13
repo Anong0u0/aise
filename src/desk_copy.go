@@ -1,13 +1,141 @@
 package src
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 )
+
+// 滑鼠交給 aise 之後，終端機自己的選字要按住 Shift。這裡自己做：只選拖曳的那一欄，放開就複製。
+
+// strip 是畫面上某一欄的一列字
+type strip struct {
+	y, x, w int
+	l       line
+}
+
+// picked 是選起來的範圍：在 x0 到 x1 這一欄裡，從按下的 a 到現在的 b
+type picked struct {
+	x0, x1         int
+	ax, ay, bx, by int
+	on             bool // 拖過了，不是只按一下
+}
+
+func (d *desk) grab(at tea.Mouse) {
+	d.picked = picked{}
+	for _, s := range d.strips {
+		if s.y == at.Y && s.x <= at.X && at.X < s.x+s.w {
+			d.picked = picked{x0: s.x, x1: s.x + s.w, ax: at.X, ay: at.Y}
+		}
+	}
+}
+
+// span 是第 y 列選了從哪格到哪格
+func (p picked) span(y int) (from, to int) {
+	ax, ay, bx, by := p.ax, p.ay, p.bx, p.by
+	if by < ay || by == ay && bx < ax {
+		ax, ay, bx, by = bx, by, ax, ay
+	}
+	if from, to = p.x0+pad, p.x1-pad; y < ay || y > by {
+		return from, from
+	}
+	if y == ay {
+		from = max(from, ax)
+	}
+	if y == by {
+		to = min(to, bx+1)
+	}
+	return from, to
+}
+
+// pickedStrips 是選到的那幾列，由上到下
+func (d *desk) pickedStrips() []strip {
+	p, rows := d.picked, make([]*strip, d.h)
+	for i := range d.strips {
+		s := &d.strips[i]
+		if from, to := p.span(s.y); s.y >= 0 && s.y < d.h && s.x == p.x0 && s.x+s.w == p.x1 && from < to {
+			rows[s.y] = s
+		}
+	}
+	var out []strip
+	for _, s := range rows {
+		if s != nil {
+			out = append(out, *s)
+		}
+	}
+	return out
+}
+
+func (d *desk) paintPicked(f *frame) {
+	if !d.picked.on {
+		return
+	}
+	for _, s := range d.pickedStrips() {
+		from, to := d.picked.span(s.y)
+		to = min(to, s.x+pad+s.l.cells())
+		row := d.canvas.row(s.y)
+		if from < to && row[from].ch == 0 { // 選到寬字的一半就整個字
+			from--
+		}
+		if from < to && to < len(row) && row[to].ch == 0 {
+			to++
+		}
+		for x := from; x < to; x++ {
+			row[x].bg, row[x].fg = mix(nightColor, f.accent, .5), whiteColor
+		}
+	}
+}
+
+// pickedText 是選起來的字。折行折開的接回去，線和時間這些排版用的不要
+func (d *desk) pickedText() string {
+	out := ""
+	for _, s := range d.pickedStrips() {
+		from, to := d.picked.span(s.y)
+		var text strings.Builder
+		at, how, quiet := s.x+pad, glue(0), len(s.l) > 0
+		for _, r := range s.l {
+			if r.cont != 0 {
+				how = r.cont
+				text.Reset() // 前面是縮排
+			}
+			mute := r.mute || r.ink == inkRule || r.ink == inkLine || r.ink == inkNode
+			quiet = quiet && mute
+			for _, c := range r.text {
+				if at+width(c) > from && at < to && !mute {
+					text.WriteRune(c)
+				}
+				at += width(c)
+			}
+		}
+		switch {
+		case quiet:
+			continue
+		case out == "" || how == joined:
+		case how == spaced:
+			out += " "
+		default:
+			out = strings.TrimRight(out, " ") + "\n"
+		}
+		out += text.String()
+	}
+	return strings.TrimRight(strings.TrimLeft(out, "\n"), " \n") // 開頭的縮排要留，可能是程式碼
+}
+
+// copyPicked 複製選起來的字。多半的終端機收得到 OSC 52；macOS 內建的不收，tmux 預設不讓裡面的程式設，另外走它們自己的
+func (d *desk) copyPicked() tea.Cmd {
+	text := d.pickedText()
+	if text == "" {
+		d.picked = picked{}
+		return nil
+	}
+	d.note = fmt.Sprintf(tr("已複製 %d 個字", "Copied %d characters"), utf8.RuneCountInString(text))
+	return copyText(text)
+}
 
 func copyText(text string) tea.Cmd {
 	var argv []string

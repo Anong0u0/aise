@@ -7,8 +7,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-const onField = "field" // 打字框
-
 // input 是單行輸入框。不用 bubbles/textinput：它帶進的 atotto/clipboard
 // 啟動時會在 PATH 找剪貼簿程式，WSL 的 PATH 含 /mnt/c 目錄時要約 100ms，每次開 aise 都要等。
 type input struct {
@@ -122,4 +120,19 @@ func (in *input) view(n int) (string, int) {
 
 func (in *input) before(n int) string {
 	return tail(string(in.value[:in.at]), n-min(cells(string(in.value[in.at:])), n/3))
+}
+
+// point 把游標移到看得到的第 x 格；點在寬字的右半邊算它後面
+func (in *input) point(n, x int) {
+	avail := n - min(cells(string(in.value[in.at:])), n/3)
+	before := string(in.value[:in.at])
+	shown := []rune(tail(before, avail))
+	at := in.at - len(shown)
+	if cells(before) > avail && len(shown) > 0 && shown[0] == '…' { // 前面截掉了，第一格是 …
+		at, x = at+1, max(0, x-1)
+	}
+	for ; at < len(in.value) && 2*x >= width(in.value[at]); at++ {
+		x -= width(in.value[at])
+	}
+	in.at = at
 }

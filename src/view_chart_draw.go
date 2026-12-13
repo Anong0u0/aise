@@ -212,6 +212,10 @@ func (d *desk) paintChart(f *frame) {
 	for _, b := range bars {
 		cells := d.canvas.row(row(b.y))[gutter:]
 		idle, busy := tone(b)
+		d.spot(spot{x0: gutter + b.x0, y0: row(b.y), x1: gutter + b.x1, y1: row(b.y) + 1, c: b.c, on: b})
+		if d.hot(row(b.y), gutter+b.x0, gutter+b.x1) && b.c != c {
+			idle, busy = mix(idle, f.accent, .3), mix(busy, f.accent, .3)
+		}
 		for x := b.x0; x < b.x1; x++ {
 			cells[x].bg = idle
 		}
@@ -259,7 +263,7 @@ func (d *desk) paintChart(f *frame) {
 			x = d.canvas.put(row(b.y), x, d.w-pad, string(r), ink, b.c == c)
 		}
 	}
-	d.paintScroll(f, d.w-1, &scrollbar{y: base + 3, rows: room, all: p.tall, top: v.top})
+	d.paintScroll(f, d.w-1, &scrollbar{y: base + 3, rows: room, all: p.tall, top: v.top, to: func(top int) { d.roll(top - v.top) }})
 	if d.summed() {
 		d.paintSummary(f, base+3+room+1)
 	}
@@ -281,6 +285,7 @@ func (d *desk) paintSummary(f *frame, y int) {
 	c := d.cur
 	put := func(row int, l line) {
 		d.write(f, row, pad, l)
+		d.strips = append(d.strips, strip{row, 0, d.w, l})
 	}
 	spans := c.blocks(d.now)
 	last := spans[len(spans)-1]
@@ -299,6 +304,7 @@ func (d *desk) paintSummary(f *frame, y int) {
 	right := line{{text: " " + path, ink: inkDim}}
 	fill := max(0, d.w-2*pad-head.cells()-right.cells())
 	put(y, slices.Concat(head, line{{text: strings.Repeat("─", fill), ink: inkRule}}, right))
+	d.strips = append(d.strips, strip{y + 1, 0, d.w, nil})
 	room := d.w - 2*pad - 21
 	stamp := func(t time.Time) run {
 		s := ""
@@ -309,6 +315,8 @@ func (d *desk) paintSummary(f *frame, y int) {
 	}
 	if n := len(c.said); n > 0 {
 		put(y+2, line{{text: padRight(tr("你", "You"), 8), ink: inkTitle, bold: true, mute: true}, stamp(c.said[n-1].at), {text: trim(c.said[n-1].text, room), ink: inkMain}})
+	} else {
+		d.strips = append(d.strips, strip{y + 2, 0, d.w, nil})
 	}
 	tell, ink := emphasis.Replace(d.askOf(c)), inkAsk
 	switch {

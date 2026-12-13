@@ -28,21 +28,28 @@ func (d *desk) light(hour float64) *frame {
 	return f
 }
 
-// widths 是三欄各多寬，中間隔一條線
+// widths 是三欄各多寬，中間隔一條線。拖過分隔線就照拖的，視窗放不下時再縮
 func (d *desk) widths() (list, talk, past int) {
-	const leastTalk = 30
+	const least, leastTalk = 24, 30
 	w := d.w
 	switch {
 	case w < 64:
 		return w, 0, 0
 	case w < 150:
-		list = min(49, w*9/20)
+		if list = min(49, w*9/20); d.wide[onList] > 0 {
+			list = max(least, min(w-1-leastTalk, d.wide[onList]))
+		}
 		return list, w - list - 1, 0
 	}
 	if list = 49; w >= 175 {
 		list = 56
 	}
-	past = max(40, min(58, (w-list-2)*2/5))
+	if past = max(40, min(58, (w-list-2)*2/5)); d.wide[onPast] > 0 {
+		past = max(least, min(w-2-least-leastTalk, d.wide[onPast]))
+	}
+	if d.wide[onList] > 0 {
+		list = max(least, d.wide[onList])
+	}
 	list = min(list, w-2-past-leastTalk)
 	return list, w - list - past - 2, past
 }
@@ -83,6 +90,7 @@ func (d *desk) pane(f *frame, y, x, w int, l line, b brush) {
 	if b.on {
 		d.canvas.put(y, x, x+w, "▌", f.accent, true)
 	}
+	d.strips = append(d.strips, strip{y, x, w, l})
 	if b.find && len(d.hits) > 0 {
 		l = highlight(l, d.hits)
 	}
@@ -98,17 +106,31 @@ func (d *desk) write(f *frame, y, x int, l line) {
 	d.runs(f, y, x, d.w-pad, l, brush{alpha: 1})
 }
 
-// runs 畫一列字，打字框順便記下游標的位置
+// runs 畫一列字，點得下去的順便記下位置；滑鼠移上去就亮起來
 func (d *desk) runs(f *frame, y, at, end int, l line, b brush) int {
-	for _, r := range l {
+	hot := false
+	for i, r := range l {
 		if r.key == onField {
 			d.fieldX, d.fieldY = at, y
+		}
+		if i == 0 || r.key != l[i-1].key {
+			to := at
+			for j := i; j < len(l) && l[j].key == r.key; j++ {
+				to += cells(l[j].text)
+			}
+			if to = min(to, end); r.key != "" && to > at {
+				d.spot(spot{x0: at, y0: y, x1: to, y1: y + 1, key: r.key})
+			}
+			hot = r.key != "" && r.key != onField && d.hot(y, at, to)
 		}
 		s := r.text
 		if at+cells(s) > end {
 			s = trim(s, end-at)
 		}
 		from, ink := at, d.color(f, r, b)
+		if hot {
+			ink = whiteColor
+		}
 		at = d.canvas.put(y, at, end, s, ink, r.bold || b.on && r.ink == inkName)
 		for i := from; i < at; i++ {
 			if c := &d.canvas.row(y)[i]; r.ink == inkHit {
@@ -118,6 +140,8 @@ func (d *desk) runs(f *frame, y, at, end int, l line, b brush) int {
 				}
 			} else if r.key == onField {
 				c.bg = mix(c.bg, whiteColor, .09)
+			} else if hot {
+				c.bg = mix(c.bg, f.accent, .35)
 			}
 		}
 	}

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // 搜尋：沒列出的也找得到，對在名稱的排前面，看不出原因的多寫一行，右邊直接捲到那句；清掉就回到原本的清單
@@ -83,6 +85,145 @@ func TestSearch(t *testing.T) {
 	}
 	if press(d, "/", "帆船", "enter", "tab", "space"); !strings.Contains(screen(d), "← 回作息圖") {
 		t.Error("找到的作息圖進到內容，提示寫錯回哪裡")
+	}
+}
+
+func TestSearchScopeAndTier(t *testing.T) {
+	e := newEnv(t)
+	now := time.Now()
+	makeSession := func(id, entry, name, title, first string, age time.Duration) {
+		p := e.claude(id, entry)
+		at := now.Add(-age)
+		rows := []any{
+			m{"type": "user", "entrypoint": entry, "cwd": e.cwd, "message": m{"content": first}},
+			m{"type": "assistant", "timestamp": at.UTC().Format(time.RFC3339), "message": m{"role": "assistant", "content": []any{m{"type": "text", "text": "好"}}}},
+		}
+		if title != "" && title != first {
+			rows = append(rows, fmt.Sprintf(`{"type":"ai-title","aiTitle":%q}`, title))
+		}
+		writeJSONL(t, p, rows...)
+		must(t, os.Chtimes(p, at, at))
+		if name != "" {
+			must(t, e.hub.SetName("claude:"+id, name))
+		}
+	}
+	// 同在 hitName 層：自動化最新、未命名手動次之、已命名最舊；另加一筆只有自動化才搜得到的詞
+	makeSession("auto-new", "sdk-cli", "", "燈塔自動化", "別的", 1*time.Minute)
+	makeSession("man-mid", "cli", "", "燈塔手動", "別的", 2*time.Minute)
+	makeSession("named-old", "cli", "燈塔命名", "別的", "別的", 3*time.Minute)
+	makeSession("auto-only", "sdk-cli", "", "潛水鐘", "別的", 4*time.Minute)
+	makeSession("other-named", "cli", "其他", "別的", "別的", 5*time.Minute)
+
+	d := newDesk(e.hub)
+	d.resize(181, 53)
+	ids := func() string {
+		var out []string
+		for _, c := range d.order() {
+			out = append(out, c.s.ID)
+		}
+		return strings.Join(out, ",")
+	}
+	if ids() != "named-old,other-named" {
+		t.Fatalf("初始只看已命名：%s", ids())
+	}
+
+	press(d, "/", "燈塔", "enter")
+	if got := ids(); got != "named-old,man-mid" {
+		t.Fatalf("預設搜尋排序應為 named-old,man-mid，拿到 %s", got)
+	}
+	if s := screen(d); !strings.Contains(s, "搜尋結果  含未命名") {
+		t.Errorf("搜尋標題未標示含未命名：\n%s", s)
+	}
+
+	press(d, "u")
+	if got := ids(); got != "named-old" || !strings.Contains(screen(d), "搜尋結果  只看命名") {
+		t.Fatalf("搜中按 u 應只剩 named-old 並標示只看命名：%s", got)
+	}
+	if _, err := os.Stat(e.hub.viewPath()); err == nil {
+		t.Fatalf("搜中切 u 不該寫入 view.json：%s", readFile(t, e.hub.viewPath()))
+	}
+
+	press(d, "a")
+	if got := ids(); got != "named-old,man-mid,auto-new" {
+		t.Fatalf("搜中按 a 應依 命名→手動→自動化 排序，拿到 %s", got)
+	}
+	if s := screen(d); !strings.Contains(s, "搜尋結果  含自動化") || !strings.Contains(s, "自動 燈塔自動化") {
+		t.Errorf("含自動化標題或列標記缺失：\n%s", s)
+	}
+	if _, err := os.Stat(e.hub.viewPath()); err == nil {
+		t.Fatalf("搜中切 a 不該寫入 view.json：%s", readFile(t, e.hub.viewPath()))
+	}
+
+	press(d, "a")
+	if got := ids(); got != "named-old,man-mid" || !strings.Contains(screen(d), "搜尋結果  含未命名") {
+		t.Fatalf("再按 a 應退回含未命名：%s", got)
+	}
+
+	press(d, "esc")
+	if got := ids(); got != "named-old,other-named" || d.unnamed || d.auto {
+		t.Fatalf("清掉搜尋未復原：%s unnamed=%v auto=%v", got, d.unnamed, d.auto)
+	}
+
+	press(d, "/", "燈塔")
+	if d.mode != finding || !strings.Contains(screen(d), "含未命名") {
+		t.Fatalf("打字中狀態不對：mode=%d", d.mode)
+	}
+	clickOn(t, d, "含未命名", d.sky.rows)
+	if d.mode != finding || ids() != "named-old,man-mid,auto-new" || !strings.Contains(screen(d), "含自動化") {
+		t.Fatalf("打字中點含未命名應切到含自動化且維持打字：mode=%d ids=%s", d.mode, ids())
+	}
+	clickOn(t, d, "含自動化", d.sky.rows)
+	if d.mode != finding || ids() != "named-old" || !strings.Contains(screen(d), "只看命名") {
+		t.Fatalf("打字中點含自動化應切到只看命名且維持打字：mode=%d ids=%s", d.mode, ids())
+	}
+	clickOn(t, d, "只看命名", d.sky.rows)
+	if d.mode != finding || ids() != "named-old,man-mid" {
+		t.Fatalf("打字中點只看命名應回到含未命名：mode=%d ids=%s", d.mode, ids())
+	}
+	press(d, "esc")
+
+	press(d, "/", "潛水鐘", "enter")
+	if s := screen(d); !strings.Contains(s, "沒有符合的對話") || !strings.Contains(s, "連自動化的一起找") {
+		t.Errorf("手動搜不到時未提示按 a 找自動化：\n%s", s)
+	}
+	press(d, "u")
+	if s := screen(d); !strings.Contains(s, "連沒命名的一起找") || !strings.Contains(s, "連自動化的一起找") {
+		t.Errorf("只看命名搜不到時未提示 u 與 a：\n%s", s)
+	}
+	press(d, "a")
+	if got := ids(); got != "auto-only" {
+		t.Fatalf("空結果按 a 未找到自動化對話：%s", got)
+	}
+	press(d, "esc")
+
+	press(d, "u", "a")
+	press(d, "/", "潛水鐘", "enter")
+	if got := ids(); got != "auto-only" || !strings.Contains(screen(d), "含自動化") {
+		t.Fatalf("平常開 u+a 時搜尋應保留含自動化：%s", got)
+	}
+	press(d, "u")
+	if len(d.found) != 0 {
+		t.Fatalf("搜中按 u 縮回已命名應 0 筆，拿到 %d", len(d.found))
+	}
+	press(d, "esc")
+	if !d.unnamed || !d.auto || !strings.Contains(ids(), "auto-only") {
+		t.Fatalf("Esc 後應回到原本 u+a：unnamed=%v auto=%v ids=%s", d.unnamed, d.auto, ids())
+	}
+	// 搜尋「自動」時，未命名自動化列的淡色前綴「自動 」（mute）不得被 highlight 反白
+	for _, r := range highlight(line{{text: "自動 ", ink: inkFaint, mute: true}, {text: "修好登入", ink: inkName}}, [][]rune{[]rune("自動")}) {
+		if r.ink == inkHit {
+			t.Fatalf("mute 標籤不應被搜尋反白：%#v", r)
+		}
+	}
+	press(d, "/", "燈塔", "enter")
+	for _, w := range []int{40, 60, 80, 100, 181} {
+		d.resize(w, 30)
+		d.t = 9
+		for y, l := range d.draw() {
+			if aw := ansi.StringWidth(l); aw != w {
+				t.Fatalf("寬 %d 第 %d 列寬度不符：%d", w, y, aw)
+			}
+		}
 	}
 }
 

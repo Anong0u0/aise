@@ -11,10 +11,10 @@ import (
 
 const refreshCooldown = 2 * time.Second
 
-// 回焦只排一次。冷卻或輸入結束後，仍在前景才重讀。
+// 回焦只排一次。冷卻、輸入或拖曳結束後，仍在前景才重讀。
 func (d *desk) refreshOnFocus() tea.Cmd {
 	if !d.refreshPending || d.blurred || d.refreshTimer || d.leaving || d.quitting ||
-		d.mode != atList || d.todo != 0 {
+		d.mode != atList || d.todo != 0 || d.mouse.held {
 		return nil
 	}
 	if wait := refreshCooldown - time.Since(d.lastReload); wait > 0 {
@@ -198,7 +198,7 @@ func (d *desk) resume(s Session) tea.Cmd {
 	return d.leave(cmd, func(err error) tea.Msg { return resumedMsg{s.Key(), err} })
 }
 
-// leave 把終端機交給 cmd。等路上的都收完再交，不然會變成打進對方輸入框的亂碼
+// leave 把終端機交給 cmd。先關掉滑鼠回報，等路上的都收完再交，不然會變成打進對方輸入框的亂碼
 func (d *desk) leave(cmd *exec.Cmd, back func(error) tea.Msg) tea.Cmd {
 	d.leaving = true
 	return tea.Tick(80*time.Millisecond, func(time.Time) tea.Msg { return leaveMsg{cmd, back} })

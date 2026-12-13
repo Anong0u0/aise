@@ -139,6 +139,10 @@ type desk struct {
 	plan   *chart
 	view   chartView
 	list   listView
+	wide   [3]int // 拖出來的欄寬；0 是照視窗自己配
+	mouse  mouse
+	strips []strip // 畫面上每一列字，選字複製用
+	picked picked
 	pages  [4]page // 排好的文字：兩欄的節錄和全文
 	dirty  bool    // 天空以外要重畫
 	beats  []beat
@@ -175,6 +179,7 @@ func (d *desk) remember() {
 			m[name] = strconv.FormatBool(*on)
 		}
 		m["folded"] = strings.Join(slices.Sorted(maps.Keys(d.folds)), "\n")
+		m["listWidth"], m["pastWidth"] = strconv.Itoa(d.wide[onList]), strconv.Itoa(d.wide[onPast])
 	})
 }
 
@@ -188,6 +193,8 @@ func (d *desk) recall() {
 	for key := range strings.FieldsFuncSeq(m["folded"], func(r rune) bool { return r == '\n' }) {
 		d.folds[key] = true
 	}
+	d.wide[onList], _ = strconv.Atoi(m["listWidth"])
+	d.wide[onPast], _ = strconv.Atoi(m["pastWidth"])
 }
 
 func dayOf(t time.Time) int {
@@ -404,6 +411,25 @@ func (d *desk) glide(from, to time.Time) {
 		h += math.Copysign(24, goal-h)
 	}
 	d.sun = sun{hour: h, v: v, from: d.t, to: goal, pull: 8.5}
+}
+
+func (d *desk) leaveNow() {
+	if d.atNow && !d.skyNow() && d.cur != nil {
+		from := d.now
+		d.atNow = false
+		d.glide(from, d.cur.when)
+		d.dirty = true
+	}
+}
+
+func (d *desk) toggleSkyNow() {
+	if d.skyNow() || d.cur == nil {
+		return
+	}
+	from := d.skyTime()
+	d.atNow = !d.atNow
+	d.glide(from, d.skyTime())
+	d.dirty = true
 }
 
 type repliesMsg struct {
@@ -716,4 +742,8 @@ func (d *desk) focusOn(c column) {
 	if talk == 0 { // 一次只放得下一欄，等於換了畫面
 		d.turnedAt = d.t
 	}
+}
+
+func (d *desk) relay() {
+	d.pages, d.matches, d.dirty = [4]page{}, nil, true
 }

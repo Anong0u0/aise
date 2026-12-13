@@ -98,7 +98,7 @@ func Main() {
 	switch {
 	case len(args) == 0:
 		hub := openHub(home)
-		_, err := tea.NewProgram(newDesk(hub), display()...).Run()
+		_, err := tea.NewProgram(newDesk(hub), append(display(), tea.WithFilter(settled))...).Run()
 		hub.Close()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)

@@ -23,6 +23,13 @@ type listView struct {
 	around string // 依專案時，大專案的窗口繞著哪一段開
 }
 
+// pin 讓清單停在現在的位置，點下去那一列才不會跑掉
+func (d *desk) pin() {
+	if !d.list.loose && d.cur != nil {
+		d.list.loose, d.list.around = true, d.cur.s.Key()
+	}
+}
+
 // rows 是每一欄放得下幾列；清單上面多一個搜尋框，少 findRows 列
 func (d *desk) rows() int { return d.h - d.sky.rows - 5 }
 
@@ -244,7 +251,7 @@ func (d *desk) heading(width int) line {
 		out = append(out, run{text: "  "}, run{text: d.only, ink: inkTool, color: lookOf(d.only).ink, bold: true, key: "t"})
 	}
 	if d.searching() {
-		label := run{text: tr("含未命名", "+ unnamed"), ink: inkDim}
+		label := run{text: tr("含未命名", "+ unnamed"), ink: inkDim, key: cycleScope}
 		switch d.scope() {
 		case namedSessions:
 			label.text = tr("只看命名", "named only")
@@ -316,6 +323,23 @@ func (d *desk) paintList(f *frame) {
 			bg = mix(bg, f.accent, round2(.24*glow))
 		}
 		row := base + y
+		if e.group != nil && !d.searching() {
+			s := spot{x0: 0, y0: row, x1: f.list, y1: row + 1, key: toFold + e.group.name}
+			if d.spot(s); d.lit(s) {
+				bg = mix(bg, f.accent, .11)
+			}
+		} else if e.c != nil {
+			s := spot{x0: 0, y0: row, x1: f.list, y1: row + 1, c: e.c}
+			both := s
+			if e.quote {
+				both.y0--
+			} else if y+1 < len(es) && es[y+1].quote {
+				both.y1++
+			}
+			if d.spot(s); d.lit(both) {
+				bg = mix(bg, f.accent, .11)
+			}
+		}
 		arrive := 1.
 		if d.t < 1.2 {
 			arrive = d.arrive(y)
@@ -326,7 +350,10 @@ func (d *desk) paintList(f *frame) {
 		}
 	}
 	if !slices.ContainsFunc(all, isWindowed) { // 大專案收成窗口時，位置不準
-		d.paintScroll(f, f.list-1, &scrollbar{y: base, rows: rows, all: len(all), top: top})
+		d.paintScroll(f, f.list-1, &scrollbar{y: base, rows: rows, all: len(all), top: top, to: func(top int) {
+			d.pin()
+			d.list.top = top
+		}})
 	}
 }
 

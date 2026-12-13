@@ -140,19 +140,31 @@ func (d *desk) handle(msg tea.Msg) tea.Cmd {
 			return d.typed()
 		}
 	case tea.KeyPressMsg:
-		d.touched = time.Now()
+		d.touched, d.mouse.over = time.Now(), false
 		key := msg.String()
 		if d.todo == 0 && !d.mode.typing() {
 			key = d.hub.conf.Keys.means(key)
 		}
 		return d.press(key, msg)
+	case tea.MouseMotionMsg:
+		if d.touched, d.dirty = time.Now(), true; d.mouse.held {
+			d.dragged(msg.Mouse())
+		}
+	case tea.MouseClickMsg:
+		d.touched = time.Now()
+		return d.pressed(msg.Mouse())
+	case tea.MouseReleaseMsg:
+		return d.released(msg.Mouse())
+	case tea.MouseWheelMsg:
+		d.touched = time.Now()
+		d.wheel(msg.Mouse())
 	}
 	return nil
 }
 
-// press 做一個鍵的事；k 只有打字時用
+// press 做一個鍵的事，按鍵盤和點畫面都走這裡；k 只有打字時用
 func (d *desk) press(key string, k tea.KeyPressMsg) tea.Cmd {
-	d.note, d.dirty = "", true
+	d.note, d.dirty, d.picked = "", true, picked{}
 	if d.quitting || d.leaving {
 		return nil
 	}
@@ -181,6 +193,16 @@ func (d *desk) press(key string, k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
+	if key == toggleSky {
+		d.toggleSkyNow()
+		return nil
+	}
+	if key == cycleScope && d.searching() {
+		d.list = listView{}
+		d.findScoped, d.findScope = true, (d.scope()+1)%3
+		d.expand()
+		return d.fetch()
+	}
 	switch d.mode {
 	case finding, naming:
 		return d.typing(key, k)
@@ -196,6 +218,19 @@ func (d *desk) press(key string, k tea.KeyPressMsg) tea.Cmd {
 	if r, _ := utf8.DecodeRuneInString(k.Text); r >= 0x80 && unicode.IsLetter(r) { // 中文沒有拿來當按鍵，打了就是要找
 		d.startFinding()
 		return d.typing(key, k)
+	}
+	if name, ok := strings.CutPrefix(key, toFold); ok {
+		d.pin()
+		if d.fold(name); !d.charting() { // 作息圖開著時，回清單就是回作息圖，會看不到收起來的結果
+			d.focusOn(onList)
+		}
+		return nil
+	}
+	if key == toTalk || key == toPast {
+		if d.focusOn(onTalk); key == toPast {
+			d.focusOn(onPast)
+		}
+		return nil
 	}
 	if d.focus != onList {
 		switch key {

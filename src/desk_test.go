@@ -240,6 +240,54 @@ func TestDesk(t *testing.T) {
 	}
 }
 
+func TestAskModalKeys(t *testing.T) {
+	e := newEnv(t)
+	must(t, os.Chtimes(e.claude("a", "cli"), time.Unix(1, 0), time.Unix(1, 0))) // b 比較新，排第一
+	e.claude("b", "cli")
+	must(t, e.hub.SetName("claude:a", "甲"))
+	must(t, e.hub.SetName("claude:b", "乙"))
+	d := newDesk(e.hub)
+	d.resize(120, 36)
+
+	press(d, "d")
+	if d.todo != 'd' || d.askYes {
+		t.Fatalf("初始彈窗狀態不對：todo=%v askYes=%v", d.todo, d.askYes)
+	}
+	if press(d, "j", "x"); d.todo != 'd' || d.askYes {
+		t.Fatalf("無關鍵誤關彈窗：todo=%v askYes=%v", d.todo, d.askYes)
+	}
+	if press(d, "enter"); d.todo != 0 || e.hub.DisplayName(d.cur.s) == "" {
+		t.Fatalf("預設焦點按 Enter 應取消：todo=%v name=%q", d.todo, e.hub.DisplayName(d.cur.s))
+	}
+
+	press(d, "d", "left")
+	if !d.askYes {
+		t.Fatal("← 未切到確認鈕")
+	}
+	press(d, "right")
+	if d.askYes {
+		t.Fatal("→ 未切回取消鈕")
+	}
+	press(d, "tab")
+	if !d.askYes {
+		t.Fatal("Tab 未切到確認鈕")
+	}
+	screen(d)
+	press(d, "enter")
+	if d.todo != 0 || e.hub.names["claude:b"] != "" {
+		t.Fatalf("焦點在確認時 Enter 未執行：todo=%v names=%v", d.todo, e.hub.names)
+	}
+
+	press(d, "I")
+	if d.todo != 'I' || d.askYes {
+		t.Fatalf("重開彈窗未重設焦點：todo=%v askYes=%v", d.todo, d.askYes)
+	}
+	clickOn(t, d, "y 忽略", d.sky.rows)
+	if d.todo != 0 || len(e.hub.ignored) != 1 {
+		t.Fatalf("點確認鈕未忽略：todo=%v ignored=%v", d.todo, e.hub.ignored)
+	}
+}
+
 // 背景刪除做完時，正在對另一段命名或忽略的不受影響；正在改同一段的就收掉
 func TestDeleteInBackground(t *testing.T) {
 	for _, action := range []string{"n", "I", "同一段"} {
@@ -584,6 +632,39 @@ func TestRefreshSweep(t *testing.T) {
 	}
 }
 
+func TestFocusAfterChartDrag(t *testing.T) {
+	e := newEnv(t)
+	e.claude("one", "cli")
+	must(t, e.hub.SetName("claude:one", "跨日"))
+	now := time.Now()
+	early := now.AddDate(0, 0, -2)
+	writeJSONL(t, filepath.Join(e.home, ".claude/history.jsonl"),
+		m{"sessionId": "one", "timestamp": early.UnixMilli(), "display": "開始"},
+		m{"sessionId": "one", "timestamp": now.UnixMilli(), "display": "完成"})
+	d := newDesk(e.hub)
+	d.resize(120, 36)
+	press(d, "tab")
+	p, _ := d.chart()
+	for _, b := range p.bars {
+		if b.day == dayOf(early) {
+			d.view.on = b
+		}
+	}
+	d.mouse.held = true
+	d.lastReload = time.Time{}
+	old := d.cur
+	d.Update(tea.BlurMsg{})
+	d.Update(tea.FocusMsg{})
+	if d.cur != old {
+		t.Fatal("reloaded during drag")
+	}
+	d.Update(tea.MouseReleaseMsg{})
+	p, _ = d.chart()
+	if d.cur == old || !d.chartShown() || d.foothold(p).day != dayOf(early) {
+		t.Fatal("lost selected day after refresh")
+	}
+}
+
 func TestShortTalkWithID(t *testing.T) {
 	d := fakeDesk(t, 1, 1)
 	d.resize(64, minHeight)
@@ -599,8 +680,30 @@ func TestShortTalkWithID(t *testing.T) {
 }
 
 func TestReleaseTUIRegressions(t *testing.T) {
+	// 縮放清熱區與選字：拖曳縮矮不 panic、視窗太小點舊按鈕不誤觸
 	d := fakeDesk(t, 3, 1)
 	d.resize(100, 30)
+	screen(d)
+	d.picked = picked{x0: 40, x1: 99, ax: 42, ay: 22, bx: 55, by: 25, on: true}
+	d.mouse.held = true
+	d.resize(100, 15)
+	d.Update(tea.MouseReleaseMsg{})
+	d.resize(100, 30)
+	screen(d)
+	var helpSpot spot
+	for _, sp := range d.mouse.spots {
+		if sp.key == "?" {
+			helpSpot = sp
+			break
+		}
+	}
+	d.resize(30, 10)
+	screen(d)
+	d.Update(tea.MouseClickMsg(tea.Mouse{X: helpSpot.x0, Y: helpSpot.y0, Button: tea.MouseLeft}))
+	d.Update(tea.MouseReleaseMsg(tea.Mouse{X: helpSpot.x0, Y: helpSpot.y0, Button: tea.MouseLeft}))
+	if d.mode != atList {
+		t.Fatalf("too-small window triggered spot: mode=%v", d.mode)
+	}
 
 	// 全部按鍵在 80 欄中英文完整折行不截斷
 	for _, en := range []bool{true, false} {
@@ -644,6 +747,24 @@ func TestReleaseTUIRegressions(t *testing.T) {
 	}
 	if cmd := press(d2, "enter"); cmd != nil {
 		t.Fatal("enter on 0-match search resumed unrelated session")
+	}
+
+	// 單行輸入框捲走剛好 1 個全形字時點擊定位正確
+	in := input{}
+	in.SetValue("一abcdefg")
+	in.point(8, 0)
+	if in.at != 1 {
+		t.Fatalf("click ellipsis at=%d, want 1", in.at)
+	}
+	in.at = len(in.value)
+	in.point(8, 2)
+	if in.at != 2 {
+		t.Fatalf("click 'b' at=%d, want 2", in.at)
+	}
+	in.at = len(in.value)
+	in.point(8, 8)
+	if in.at != 8 {
+		t.Fatalf("click end at=%d, want 8", in.at)
 	}
 
 	// 僅 1 句長前文不印「還有 0 句」

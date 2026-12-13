@@ -30,6 +30,8 @@ func (d *desk) resize(w, h int) {
 	if talk == 0 {
 		d.tops[onTalk].peek = false
 	}
+	d.strips, d.picked = d.strips[:0], picked{}
+	d.mouse.spots, d.mouse.held, d.mouse.drag, d.mouse.armed, d.mouse.last = d.mouse.spots[:0], false, nil, spot{}, spot{}
 	d.heads, d.plan, d.pages, d.dirty = map[string]headline{}, nil, [4]page{}, true
 }
 
@@ -41,6 +43,9 @@ func (d *desk) View() tea.View {
 		v = tea.NewView(strings.Join(d.draw(), "\n"))
 	}
 	v.AltScreen, v.ReportFocus = true, true
+	if !d.leaving {
+		v.MouseMode = tea.MouseModeAllMotion
+	}
 	if d.mode.typing() && d.w >= minWidth && d.h >= minHeight { // 用真的游標，輸入法的候選字才會跟著它
 		_, x := d.field.view(d.room)
 		v.Cursor = tea.NewCursor(d.fieldX+x, d.fieldY)
@@ -52,6 +57,7 @@ func (d *desk) View() tea.View {
 // draw 畫好整個畫面，回傳每一列。天色和文字都靜下來時只重畫天空
 func (d *desk) draw() []string {
 	if d.w < minWidth || d.h < minHeight {
+		d.mouse.spots, d.strips = d.mouse.spots[:0], d.strips[:0]
 		for y := range d.h {
 			d.canvas.fill(y, 0, d.w, nightColor)
 			if y == d.h/2 {
@@ -141,6 +147,11 @@ func (d *desk) chartShown() bool {
 func (d *desk) paintBody(f *frame) {
 	rule, ink := []rune(strings.Repeat("─", d.w)), f.ink[inkRule]
 	wide := d.mode.paged()
+	over, boxed := d.mouse.over, d.boxed()
+	d.mouse.spots, d.strips, d.mouse.over = d.mouse.spots[:0], d.strips[:0], over && !boxed // 小視窗開著時，後面的都點不到
+	if !d.skyNow() && d.cur != nil {
+		d.spot(spot{x0: 0, y0: 0, x1: d.w, y1: d.sky.rows, key: toggleSky})
+	}
 	switch {
 	case d.chartShown():
 		d.paintChart(f)
@@ -160,9 +171,11 @@ func (d *desk) paintBody(f *frame) {
 			break
 		}
 		x := f.list + 1 + f.talk
+		d.spot(spot{x0: f.list + 1, y0: d.sky.rows, x1: x, y1: d.h - 2, key: toTalk})
 		d.paintTalk(f, f.list+1, f.talk)
 		if f.past > 0 {
 			rule[x] = '┴'
+			d.spot(spot{x0: x + 1, y0: d.sky.rows, x1: d.w, y1: d.h - 2, key: toPast})
 			d.paintPast(f, x+1)
 			d.paintBar(f, x, onPast)
 		}
@@ -182,7 +195,9 @@ func (d *desk) paintBody(f *frame) {
 		}
 	}
 	d.write(f, d.h-1, pad, footer)
-	if d.boxed() {
+	d.paintPicked(f)
+	if d.mouse.over = over; boxed {
+		d.mouse.spots, d.strips = d.mouse.spots[:0], d.strips[:0]
 		if d.todo != 0 {
 			d.paintAsk(f)
 		} else {
@@ -215,9 +230,14 @@ func (d *desk) paintHead(f *frame, y, x, w int, k float64, l line, on bool) {
 	d.canvas.fill(base+2, x, x+w, f.shade(y+2, k))
 }
 
-// paintBar 是兩欄之間的直線
+// paintBar 是兩欄之間的直線，拖它改 col 那一欄的寬度
 func (d *desk) paintBar(f *frame, x int, col column) {
+	zone := spot{x0: x, y0: d.sky.rows, x1: x + 2, y1: d.h - 2, edge: true, col: col}
 	ink := mix(nightColor, f.accent, .34)
+	if d.lit(zone) {
+		ink = f.accent
+	}
+	d.spot(zone)
 	head := 1 // 到欄名為止亮一點，和旁邊那欄一樣
 	if col == onList {
 		head += findRows
@@ -232,9 +252,10 @@ func (d *desk) paintBar(f *frame, x int, col column) {
 	}
 }
 
-// scrollbar 是一條捲軸：all 列裡看得到 rows 列，從第 top 列開始
+// scrollbar 是一條捲軸：all 列裡看得到 rows 列，從第 top 列開始；to 是捲到第幾列
 type scrollbar struct {
 	y, rows, all, top int
+	to                func(top int)
 }
 
 // thumb 是捲軸上那一塊從第幾列開始、有幾列高
@@ -250,10 +271,15 @@ func (d *desk) paintScroll(f *frame, x int, s *scrollbar) {
 	}
 	s.top = max(0, min(s.top, s.all-s.rows))
 	from, n := s.thumb()
+	zone := spot{x0: x - 1, y0: s.y, x1: x + 1, y1: s.y + s.rows, bar: s}
+	near := d.lit(zone)
+	d.spot(zone)
 	for y := range s.rows {
 		ink := mix(nightColor, f.accent, .16)
 		if y >= from && y < from+n {
-			ink = mix(nightColor, f.accent, .55)
+			if ink = mix(nightColor, f.accent, .55); near {
+				ink = f.accent
+			}
 		}
 		d.canvas.put(s.y+y, x, x+1, "▐", ink, false)
 	}
@@ -284,5 +310,5 @@ func (d *desk) paintWide(f *frame, x, w int) {
 	}
 	d.paintHead(f, 0, x, w, 1, between(name, pos, w-2*pad), false)
 	d.paintLines(f, x, w, 1, ls[d.scroll:])
-	d.paintScroll(f, x+w-1, &scrollbar{y: d.sky.rows + 3, rows: f.rows, all: len(ls), top: d.scroll})
+	d.paintScroll(f, x+w-1, &scrollbar{y: d.sky.rows + 3, rows: f.rows, all: len(ls), top: d.scroll, to: func(top int) { d.scroll = top }})
 }
