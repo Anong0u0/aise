@@ -31,7 +31,7 @@ func TestRemoveSetup(t *testing.T) {
 
 	var out strings.Builder
 	must(t, removeSetup(e.home, &out))
-	if n := strings.Count(out.String(), "移除了"); n != 7 { // claude 2、codex 3、agy 2
+	if n := strings.Count(out.String(), "移除了"); n != 10 { // claude 2、codex 3、agy 2、skill 3
 		t.Errorf("移除了 %d 項：\n%s", n, out.String())
 	}
 	before[".codex-work/hooks.json"], before[".claude-work/settings.json"] = "{}\n", "{}\n"
@@ -40,7 +40,7 @@ func TestRemoveSetup(t *testing.T) {
 			t.Errorf("%s 沒有還原：\n%s", p, got)
 		}
 	}
-	for _, p := range []string{".gemini/config/plugins/aise/hooks.json", ".gemini/config/plugins/aise-preinvocation"} {
+	for _, p := range []string{".claude/skills/aise-waiting", ".agents/skills/aise-waiting", ".gemini/config/plugins/aise/hooks.json", ".gemini/config/plugins/aise-preinvocation"} {
 		if _, err := os.Stat(at(p)); !os.IsNotExist(err) {
 			t.Errorf("%s 還在", p)
 		}

@@ -1,6 +1,9 @@
 package src
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -86,6 +89,160 @@ func TestQuestionMultiLang(t *testing.T) {
 		if got := question(tc.reply); got != tc.want {
 			t.Errorf("%s: question(%q) = %q, want %q", tc.name, tc.reply, got, tc.want)
 		}
+	}
+}
+
+func TestAskCustomRules(t *testing.T) {
+	rules := compileAskRules(askConfig{
+		Add:    []string{`說\s*go\b`, `由你裁定`, `[unclosed`, `(?<!bad)lookbehind`},
+		Ignore: []string{"純屬範例", "</proposed_plan>"},
+	})
+	if len(rules.bad) != 2 {
+		t.Fatalf("bad = %v, want 2 invalid regexes", rules.bad)
+	}
+	if got := rules.question("準備好了，要做就說 go。"); got != "準備好了，要做就說 go。" {
+		t.Errorf("custom add missed: %q", got)
+	}
+	if got := rules.question("這題由你裁定。"); got != "這題由你裁定。" {
+		t.Errorf("custom add 2 missed: %q", got)
+	}
+	if got := rules.question("要做就說 go。\n一。\n二。\n三。\n四。"); got != "要做就說 go。" {
+		t.Errorf("自訂規則沒看到前面幾行：%q", got)
+	}
+	if got := rules.question("請你確認。\n一。\n二。\n三。"); got != "" {
+		t.Errorf("內建規則不該看到前面幾行：%q", got)
+	}
+	if got := rules.question("這句純屬範例，要不要繼續？"); got != "" {
+		t.Errorf("custom ignore failed: %q", got)
+	}
+	if got := rules.question("<proposed_plan>\n- 改後端\n</proposed_plan>"); got != "" {
+		t.Errorf("自訂排除計畫無效：%q", got)
+	}
+	// 內建規則仍生效（疊加，不是覆寫）
+	if got := rules.question("Please confirm before I proceed."); got != "Please confirm before I proceed." {
+		t.Errorf("built-in lost after custom rules: %q", got)
+	}
+}
+
+func TestAsks(t *testing.T) {
+	e := newEnv(t)
+	at := time.Date(2026, 3, 1, 12, 0, 0, 0, time.Local)
+	add := func(id, end string, day int) {
+		p := e.claude(id, "cli")
+		writeJSONL(t, p,
+			m{"type": "user", "entrypoint": "cli", "cwd": e.cwd, "message": m{"content": "x"}},
+			m{"type": "assistant", "timestamp": "2026-01-01T00:00:00Z", "message": m{"role": "assistant", "content": []any{m{"type": "text", "text": end}}}})
+		when := at.AddDate(0, 0, day)
+		must(t, os.Chtimes(p, when, when))
+	}
+	add("old", "舊的那批等你拍板。", 0)
+	for i := range askShown - 9 {
+		add(fmt.Sprint("r", i), "做完了。", 1+i%5)
+	}
+	for i := range 3 {
+		add(fmt.Sprint("a", i), "這項等你拍板。\n補充一。\n補充二。\n補充三。", 6+i)
+		add(fmt.Sprint("b", i), "這批等你收貨。", 6+i%2) // 只有兩天
+		add(fmt.Sprint("c", i), "範例：要繼續嗎？", 6+i)
+	}
+	run := func(file string) string {
+		t.Helper()
+		var out strings.Builder
+		must(t, asks(e.home, file, &out))
+		return out.String()
+	}
+	list := run("")
+	if strings.Contains(list, "舊的那批") || strings.Count(list, " ? 範例：要繼續嗎？") != 3 || !strings.Contains(list, "   這項等你拍板。\n   補充一。") {
+		t.Errorf("列出的結尾不對：\n%s", list)
+	}
+	var waiting []string
+	for _, block := range strings.Split(list, "\n\n") {
+		if strings.Contains(block, "等你") {
+			waiting = append(waiting, strings.Fields(block)[0])
+		}
+	}
+	rules := filepath.Join(e.home, "rules.json")
+	try := func(add, ignore []string) string {
+		t.Helper()
+		writeJSONL(t, rules, m{"waiting": waiting, "add": add, "ignore": ignore})
+		return run(rules)
+	}
+	contains := func(got string, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(got, w) {
+				t.Errorf("少了 %q：\n%s", w, got)
+			}
+		}
+	}
+	contains(try([]string{"等你收貨", "做完"}, nil),
+		"2 天標對  add 等你收貨\n  不到 3 天", "0 天標對  add 做完", fmt.Sprintf("標錯 %d 段，原本 3\n", askShown-6), "漏標 3 段，原本 6\n")
+	contains(try([]string{"等你(拍板|收貨)"}, []string{"^範例"}),
+		"3 天標對  add", "3 天標對  ignore ^範例", "標錯 0 段，原本 3\n", "漏標 0 段，原本 6\n", "更早的對話有 1 段標法變了", "2026-03-01 ? 舊的那批等你拍板。")
+	waiting = append(waiting, "x")
+	writeJSONL(t, rules, m{"waiting": waiting})
+	if err := asks(e.home, rules, &strings.Builder{}); err == nil {
+		t.Error("編號打錯沒有提醒")
+	}
+}
+
+func TestAskDays(t *testing.T) {
+	d := fakeDesk(t, 2, 1)
+	d.resize(181, 53)
+	recent, old := d.convos[0], d.convos[1]
+	recent.when = d.now.Add(-5 * 24 * time.Hour)
+	recent.answer(reply{text: "要部署嗎？", at: recent.when, state: replyDone, ask: "要部署嗎？"})
+	old.when = d.now.Add(-20 * 24 * time.Hour)
+	old.answer(reply{text: "舊的要繼續嗎？", at: old.when, state: replyDone, ask: "舊的要繼續嗎？"})
+	d.regroup()
+	d.settle(old)
+
+	// 預設 14 天：只算 recent，不算 old
+	if d.askOf(recent) == "" || d.askOf(old) != "" {
+		t.Fatalf("預設 14 天：recent=%q old=%q", d.askOf(recent), d.askOf(old))
+	}
+	if s := screen(d); !strings.Contains(s, "1 段在等你回") {
+		t.Errorf("預設頂欄計數不對：\n%s", s[:800])
+	}
+	// 透過設定頁循環：14 → 30 → 不限 → 7 → 14
+	choose := func(name string) {
+		t.Helper()
+		if d.mode != atSettings {
+			press(d, ",")
+		}
+		screen(d)
+		list, _, _ := d.widths()
+		i := slices.IndexFunc(d.strips, func(s strip) bool { return s.x > list && len(s.l) > 1 && strings.TrimSpace(s.l[0].text) == name })
+		if i < 0 {
+			t.Fatalf("設定頁找不到 %q", name)
+		}
+		click(d, list+5, d.strips[i].y)
+	}
+	choose("在等你回")
+	if d.hub.conf.Ask.days() != 30 || d.askOf(old) == "" {
+		t.Fatalf("30 天：days=%d old=%q", d.hub.conf.Ask.days(), d.askOf(old))
+	}
+	press(d, "esc")
+	if s := screen(d); !strings.Contains(s, "2 段在等你回") {
+		t.Errorf("30 天頂欄計數不對")
+	}
+	choose("在等你回")
+	if d.hub.conf.Ask.days() != 0 || d.askOf(old) == "" {
+		t.Fatalf("不限：days=%d", d.hub.conf.Ask.days())
+	}
+	choose("在等你回")
+	if d.hub.conf.Ask.days() != 7 || d.askOf(recent) == "" || d.askOf(old) != "" {
+		t.Fatalf("7 天：days=%d recent=%q old=%q", d.hub.conf.Ask.days(), d.askOf(recent), d.askOf(old))
+	}
+	choose("在等你回")
+	if d.hub.conf.Ask.days() != 14 || d.hub.conf.Ask.Days != nil {
+		t.Fatalf("回預設：days=%d ptr=%v", d.hub.conf.Ask.days(), d.hub.conf.Ask.Days)
+	}
+	// 有本機自訂規則時，切換天數不能洗掉 Add/Ignore
+	d.hub.conf.Ask.Add = []string{`說\s*go\b`}
+	choose("在等你回")
+	saved := strings.Join(strings.Fields(readFile(t, configPath(d.hub.home))), "")
+	if !strings.Contains(saved, `"days":30`) || !strings.Contains(saved, `"add"`) {
+		t.Errorf("存檔內容遺失自訂規則：%s", saved)
 	}
 }
 
@@ -336,6 +493,114 @@ func TestFooterHints(t *testing.T) {
 	backToList()
 	if got := footer(); !strings.Contains(got, "Enter 接續") || !strings.Contains(got, "? 全部按鍵") {
 		t.Errorf("還原預設後底列：%q", got)
+	}
+}
+
+// 設定頁枚舉項直接全列：滑鼠點哪個就選哪個、←→ 左右切換不誤退出、非選項列 ← 仍退出、自訂天數照顯示、極窄不爆版
+func TestSettingsInlineOptions(t *testing.T) {
+	d := fakeDesk(t, 4, 1)
+	d.resize(181, 54)
+	press(d, ",")
+	s := screen(d)
+	for _, want := range []string{"中文", "English", "大字", "一般字", "選中對話", "現在", "7 天", "14 天", "30 天", "不限"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("設定頁沒全列出選項 %q：\n%s", want, s)
+		}
+	}
+
+	clickOn(t, d, "不限", d.sky.rows)
+	if d.hub.conf.Ask.days() != 0 {
+		t.Fatalf("點「不限」後 days = %d", d.hub.conf.Ask.days())
+	}
+	clickOn(t, d, "7 天", d.sky.rows)
+	if d.hub.conf.Ask.days() != 7 {
+		t.Fatalf("點「7 天」後 days = %d", d.hub.conf.Ask.days())
+	}
+
+	if press(d, "left"); d.mode != atSettings || d.hub.conf.Ask.days() != 7 {
+		t.Fatalf("選項列最左按 ←：mode=%d days=%d", d.mode, d.hub.conf.Ask.days())
+	}
+	if press(d, "right"); d.hub.conf.Ask.days() != 14 {
+		t.Fatalf("按 → 沒到 14 天：days=%d", d.hub.conf.Ask.days())
+	}
+	if press(d, "right"); d.hub.conf.Ask.days() != 30 {
+		t.Fatalf("再按 → 沒到 30 天：days=%d", d.hub.conf.Ask.days())
+	}
+	if press(d, "left"); d.hub.conf.Ask.days() != 14 {
+		t.Fatalf("按 ← 沒回 14 天：days=%d", d.hub.conf.Ask.days())
+	}
+
+	clickOn(t, d, "現在", d.sky.rows)
+	if !d.skyNow() {
+		t.Error("點「現在」沒切換頂欄時間")
+	}
+	clickOn(t, d, "選中對話", d.sky.rows)
+	if d.skyNow() {
+		t.Error("點「選中對話」沒切回頂欄時間")
+	}
+
+	// 非選項列（欄寬）按 ← 仍照舊離開設定頁
+	d.pick = 6
+	if press(d, "left"); d.mode != atList {
+		t.Errorf("非選項列按 ← 沒離開設定頁：mode=%d", d.mode)
+	}
+
+	// config 手改非預設天數（21 天）時，設定頁也要列出來並標為選中
+	custom := 21
+	d.hub.conf.Ask.Days = &custom
+	press(d, ",")
+	if s := screen(d); !strings.Contains(s, "21 天") {
+		t.Errorf("自訂天數 21 天沒顯示在設定頁：\n%s", s)
+	}
+	d.hub.conf.Ask.Days = nil
+
+	// 點選項右側空白不能誤觸發切換
+	x, y := find(t, d, "English", d.sky.rows)
+	click(d, x+cells("English")+3, y)
+	if english {
+		t.Error("點 English 右側空白誤切換語言")
+	}
+
+	// 極窄視窗（40/64/68/100/181）不爆版，且沒有黏在選項後的孤立省略號
+	for _, w := range []int{40, 64, 68, 100, 181} {
+		d.resize(w, 30)
+		d.t = 9
+		for y, l := range d.draw() {
+			if aw := ansi.StringWidth(l); aw != w {
+				t.Fatalf("設定頁寬 %d 第 %d 列寬 %d", w, y, aw)
+			}
+		}
+		if s := screen(d); strings.Contains(s, "一般字…") || strings.Contains(s, "一般字 …") {
+			t.Errorf("寬 %d 出現多餘省略號：\n%s", w, s)
+		}
+		if w == 100 {
+			if s := screen(d); !strings.Contains(s, "7 天") || !strings.Contains(s, "不限") {
+				t.Errorf("100 寬應能橫向全列天數選項：\n%s", s)
+			}
+		}
+	}
+	// 其他工具切換「列出 / 不列出」時，游標應留在同一工具上（不因上方接續清單增減而跑偏）
+	binDir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(binDir, "omp"), []byte("#!/bin/sh\n"), 0o755))
+	t.Setenv("PATH", binDir)
+	d.resize(181, 54)
+	d.asking, d.talks = map[string]bool{}, newTalks(d.hub.dirs)
+	acpPath := filepath.Join(d.hub.home, ".cache/aise/acp-omp.json")
+	must(t, os.MkdirAll(filepath.Dir(acpPath), 0o755))
+	must(t, os.WriteFile(acpPath, []byte(`[{"ID":"s1","Title":"omp session","Updated":"2026-12-13T15:00:00Z"}]`), 0o644))
+	d.hub.tools = append(NewHub(d.hub.home).tools[:3:3], acpTools(d.hub.home)...)
+	d.hub.load(browseSessions, true)
+	d.pickTool("omp")
+	if s := d.settingAt(d.pick); s == nil || s.name != "omp" || s.picked != 0 {
+		t.Fatalf("定位 omp 失敗：%v", s)
+	}
+	press(d, "right")
+	if s := d.settingAt(d.pick); s == nil || s.name != "omp" || s.picked != 1 {
+		t.Fatalf("切到不列出後游標跑偏：%v", s)
+	}
+	press(d, "left")
+	if s := d.settingAt(d.pick); d.mode != atSettings || s == nil || s.name != "omp" || s.picked != 0 {
+		t.Fatalf("切回列出後游標跑偏：mode=%d s=%v", d.mode, s)
 	}
 }
 

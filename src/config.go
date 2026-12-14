@@ -11,6 +11,21 @@ import (
 	"strings"
 )
 
+type askConfig struct {
+	Days   *int     `json:"days,omitempty"` // nil 是預設，0 是不限
+	Add    []string `json:"add,omitempty"`
+	Ignore []string `json:"ignore,omitempty"`
+}
+
+const defaultAskDays = 14
+
+func (a askConfig) days() int {
+	if a.Days == nil {
+		return defaultAskDays
+	}
+	return max(0, *a.Days)
+}
+
 // config 是 ~/.config/aise/config.json，各項的意思見 usage
 type config struct {
 	Lang    string              `json:"lang"`
@@ -21,6 +36,7 @@ type config struct {
 	Focus   string              `json:"focus"`
 	Keys    keymap              `json:"keys"`
 	Hints   *[]string           `json:"hints"` // nil 是預設，[] 是全部隱藏
+	Ask     askConfig           `json:"ask"`
 }
 
 func configPath(home string) string { return filepath.Join(home, ".config/aise/config.json") }

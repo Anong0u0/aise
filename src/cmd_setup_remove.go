@@ -28,6 +28,9 @@ func removeSetup(home string, out io.Writer) error {
 		}
 		found = true
 		note := fmt.Sprintf(tr("移除了，重開 %s 後生效", "removed. Restart %s to turn it off"), tool)
+		if tool == "skill" {
+			note = tr("移除了", "removed")
+		}
 		if err != nil {
 			note, failed = err.Error(), errors.New(tr("有沒移除的", "some items were not removed"))
 		}
@@ -48,6 +51,11 @@ func removeSetup(home string, out io.Writer) error {
 		path := filepath.Join(home, ".gemini/config/plugins", name)
 		removed, err := removePlugin("agy-plugins/"+name, path)
 		report("agy", path, removed, err)
+	}
+	for _, dir := range append(slices.Clone(hub.dirs["claude"]), filepath.Join(home, ".agents")) {
+		path := filepath.Join(dir, "skills", "aise-waiting")
+		removed, err := removePlugin("skills/aise-waiting", path)
+		report("skill", path, removed, err)
 	}
 	if !found {
 		fmt.Fprintln(out, tr("沒有裝過", "nothing to remove"))

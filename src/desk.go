@@ -87,10 +87,11 @@ func (s sun) at(t float64) (hour, speed float64) {
 }
 
 type desk struct {
-	hub   *Hub
-	talks *talks
-	now   time.Time
-	today int
+	hub     *Hub
+	talks   *talks
+	askRule *askRules
+	now     time.Time
+	today   int
 
 	only       string // 只看哪一家；空的是全部
 	unnamed    bool
@@ -170,7 +171,7 @@ type desk struct {
 
 func newDesk(hub *Hub) *desk {
 	sow()
-	d := &desk{hub: hub, talks: newTalks(hub.dirs), dir: 1, turnedAt: -9, atNow: true, trail: map[*convo]float64{}, asking: map[string]bool{}, touched: time.Now()}
+	d := &desk{hub: hub, talks: newTalks(hub.dirs), askRule: compileAskRules(hub.conf.Ask), dir: 1, turnedAt: -9, atNow: true, trail: map[*convo]float64{}, asking: map[string]bool{}, touched: time.Now()}
 	d.recall()
 	d.reload(d.scope(), "")
 	d.sun = sun{from: .05, to: hourOf(d.skyTime()), pull: 4.6} // 打開時太陽從午夜走到那一刻
@@ -482,11 +483,26 @@ func (d *desk) answers(cs []*convo, stored []storedReply) {
 }
 
 func (d *desk) applyReply(c *convo, r reply) {
+	if d.askRule.custom() && r.state == replyDone && r.text != "" {
+		r.ask = d.askRule.question(r.text)
+	}
 	c.answer(r)
 }
 
-// askOf 是這段是不是還在等你回
+// askOf 是這段是不是還在等你回；超過設定的天數就不算
 func (d *desk) askOf(c *convo) string {
+	if c.reply.ask == "" {
+		return ""
+	}
+	if days := d.hub.conf.Ask.days(); days > 0 && !d.now.IsZero() {
+		at := c.reply.at
+		if at.IsZero() {
+			at = c.when
+		}
+		if !at.IsZero() && d.now.Sub(at) > time.Duration(days)*24*time.Hour {
+			return ""
+		}
+	}
 	return c.reply.ask
 }
 

@@ -89,6 +89,9 @@ func TestSetup(t *testing.T) {
 		}
 	}
 	files := []string{".claude/settings.json", ".claude-work/settings.json", ".codex/config.toml", ".codex-work/hooks.json"}
+	for _, dir := range []string{".claude", ".claude-work", ".agents"} {
+		files = append(files, dir+"/skills/aise-waiting/SKILL.md", dir+"/skills/aise-waiting/agents/openai.yaml")
+	}
 	for plugin, event := range map[string]string{"aise": "UserPromptSubmit", "aise-preinvocation": "PreInvocation"} {
 		dir := ".gemini/config/plugins/" + plugin + "/"
 		raw := readFile(t, at(dir+"hooks.json"))

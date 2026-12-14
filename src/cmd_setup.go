@@ -19,10 +19,10 @@ import (
 	"github.com/pelletier/go-toml/v2/unstable"
 )
 
-//go:embed agy-plugins
+//go:embed agy-plugins skills
 var plugins embed.FS
 
-// setupTools 替有裝的 claude、codex、agy 裝好命名用的 hook，每個帳號的資料夾都裝；裝過的不動
+// setupTools 替有裝的 claude、codex、agy 裝好命名用的 hook 和調整「在等你回」的 skill，每個帳號的資料夾都裝；裝過的不動
 func setupTools(home string, out io.Writer) error {
 	exe, err := exec.LookPath("aise")
 	if err != nil {
@@ -51,6 +51,12 @@ func setupTools(home string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "%-7s %s  %s\n", tool, shortPath(path), note)
 	}
+	skill := func(dir string) {
+		path := filepath.Join(dir, "skills", "aise-waiting")
+		changed, err := writePlugin("skills/aise-waiting", path, bin)
+		report("skill", path, changed, err, tr("裝好了，? 標不準時輸入 /aise-waiting 調整，codex 是 $aise-waiting", "installed. If the ? marks are off, run /aise-waiting, or $aise-waiting in codex"))
+	}
+	shared := false
 	for _, tool := range []string{"claude", "codex"} {
 		for _, dir := range hub.dirs[tool] {
 			if _, err := os.Stat(dir); err != nil {
@@ -65,15 +71,24 @@ func setupTools(home string, out io.Writer) error {
 				done = tr("裝好了，下次開 codex 時會請你檢查，選信任才有作用", "installed. Codex asks you to review it the next time it starts; trust it to turn it on")
 			}
 			report(tool, path, b != nil, err, done)
+			if tool == "claude" {
+				skill(dir)
+			} else {
+				shared = true
+			}
 			if path, days := filepath.Join(dir, "settings.json"), claudeKeeps(dir); tool == "claude" && days <= 30 {
 				fmt.Fprintf(out, tr("%-7s %s  claude 會刪掉 %d 天沒用的對話，有名字的也一樣。要留久一點就設 \"cleanupPeriodDays\": 365\n", "%-7s %s  claude deletes sessions unused for %d days, named ones too. To keep them longer, set \"cleanupPeriodDays\": 365\n"), "claude", shortPath(path), days)
 			}
 		}
 	}
 	if _, err := exec.LookPath("agy"); err == nil {
+		shared = true
 		dir := filepath.Join(home, ".gemini/config/plugins")
 		changed, err := writePlugin("agy-plugins", dir, bin)
 		report("agy", dir, changed, err, tr("裝好了，命名句可能送給模型，要保密請在 aise 按 n", "installed; names may reach the model, so press n in aise for private names"))
+	}
+	if shared { // codex 和 agy 都讀這裡
+		skill(filepath.Join(home, ".agents"))
 	}
 	if !found {
 		return errors.New(tr("找不到 claude、codex 或 agy，什麼都沒裝", "no claude, codex or agy found; nothing installed"))

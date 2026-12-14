@@ -358,6 +358,43 @@ var (
 	showPunct = strings.NewReplacer("\ue000", "?", "\ue001", "？", "\ue002", "。", "\ue003", "!", "\ue004", "！", "\ue005", ";", "\ue006", "；", "\ue007", ".")
 )
 
+type askRules struct {
+	add    []*regexp.Regexp
+	ignore []*regexp.Regexp
+	bad    []string
+}
+
+func compileAskRules(cfg askConfig) *askRules {
+	r := &askRules{}
+	compile := func(src []string, dst *[]*regexp.Regexp) {
+		for _, s := range src {
+			if strings.TrimSpace(s) == "" {
+				continue
+			}
+			re, err := regexp.Compile(s)
+			if err != nil {
+				r.bad = append(r.bad, s)
+				continue
+			}
+			*dst = append(*dst, re)
+		}
+	}
+	compile(cfg.Add, &r.add)
+	compile(cfg.Ignore, &r.ignore)
+	return r
+}
+
+func (r *askRules) custom() bool { return r != nil && (len(r.add) > 0 || len(r.ignore) > 0) }
+
+func matchAny(res []*regexp.Regexp, a, b string) bool {
+	for _, re := range res {
+		if re.MatchString(a) || re.MatchString(b) {
+			return true
+		}
+	}
+	return false
+}
+
 // maskQuoted 遮住引號、程式碼與網址裡的標點，網址尾端的句末標點留著
 func maskQuoted(m string) string {
 	tail := ""
@@ -412,8 +449,13 @@ func splitSentences(l string) []string {
 	return out
 }
 
-// closing 是回覆的結尾，最多三行。程式碼、表格、標題、引用不算
-func closing(reply string) []string {
+func question(reply string) string { return (*askRules)(nil).question(reply) }
+
+// 使用者自己的規則看結尾幾行。要你做的事常寫在前面，後面再補幾行說明；內建規則是給所有人用的，只看最後兩三行
+const askLines = 8
+
+// closing 是回覆的結尾，最多 n 行。程式碼、表格、標題、引用不算
+func closing(reply string, n int) []string {
 	fence := false
 	var ls []string
 	for l := range strings.SplitSeq(reply, "\n") {
@@ -423,14 +465,22 @@ func closing(reply string) []string {
 			ls = append(ls, l)
 		}
 	}
-	return ls[max(0, len(ls)-3):]
+	return ls[max(0, len(ls)-n):]
 }
 
 // question 找它最後在問你的那一句，沒有就是空字串
-func question(reply string) string {
-	ls := closing(reply)
+func (r *askRules) question(reply string) string {
+	n := 3
+	if r != nil && len(r.add) > 0 {
+		n = askLines
+	}
+	ls := closing(reply, n)
 	if len(ls) > 0 && strings.TrimSpace(ls[len(ls)-1]) == "</proposed_plan>" { // codex 計畫模式寫完計畫會停下來
-		return tr("計畫等你同意", "The plan needs your approval")
+		ask := tr("計畫等你同意", "The plan needs your approval")
+		if r != nil && matchAny(r.ignore, "</proposed_plan>", ask) {
+			return ""
+		}
+		return ask
 	}
 	for k := range ls {
 		l := strings.TrimSpace(itemRe().ReplaceAllString(ls[len(ls)-1-k], ""))
@@ -439,17 +489,16 @@ func question(reply string) string {
 		for _, s := range splitSentences(l) {
 			shown := strings.TrimSpace(showPunct.Replace(s))
 			bare := strings.TrimSpace(emphasis.Replace(quotedRe().ReplaceAllString(shown, "「」")))
-			if greetRe().MatchString(bare) {
+			if greetRe().MatchString(bare) || r != nil && matchAny(r.ignore, shown, bare) {
 				continue
 			}
-			if askRe().MatchString(s) {
+			if k < 3 && askRe().MatchString(s) {
 				asked = shown
-			} else if k < 2 {
-				if cueRe().MatchString(bare) ||
-					cjkSoftCueRe().MatchString(bare) && !cjkOfferRe().MatchString(bare) ||
-					enSoftCueRe().MatchString(bare) && !enOfferRe().MatchString(bare) {
-					hinted = shown
-				}
+			} else if k < 2 && (cueRe().MatchString(bare) ||
+				cjkSoftCueRe().MatchString(bare) && !cjkOfferRe().MatchString(bare) ||
+				enSoftCueRe().MatchString(bare) && !enOfferRe().MatchString(bare)) ||
+				r != nil && matchAny(r.add, shown, bare) {
+				hinted = shown
 			}
 		}
 		if asked == "" {

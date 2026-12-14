@@ -150,6 +150,21 @@ func (d *desk) settings() []settingGroup {
 	if d.wide != [3]int{} {
 		widths, widthNote = tr("自己拖的", "Custom"), tr("按 Enter 還原", "press Enter to reset")
 	}
+	askDays := conf.Ask.days()
+	dayVals := []int{7, 14, 30, 0}
+	dayOpts := []string{tr("7 天", "7d"), tr("14 天", "14d"), tr("30 天", "30d"), tr("不限", "All")}
+	dayPick := slices.Index(dayVals, askDays)
+	if dayPick < 0 {
+		dayPick = len(dayVals)
+		dayVals = append(dayVals, askDays)
+		dayOpts = append(dayOpts, fmt.Sprintf(tr("%d 天", "%dd"), askDays))
+	}
+	askNote := ""
+	if d.askRule != nil && len(d.askRule.bad) > 0 {
+		askNote = fmt.Sprintf(tr("自訂規則有 %d 條語法錯誤", "%d invalid custom rule(s)"), len(d.askRule.bad))
+	} else if len(conf.Ask.Add) > 0 || len(conf.Ask.Ignore) > 0 {
+		askNote = fmt.Sprintf(tr("自訂規則 +%d / -%d", "custom +%d / -%d"), len(conf.Ask.Add), len(conf.Ask.Ignore))
+	}
 	hintsVal := tr("預設", "Default")
 	switch d.hintPreset() {
 	case 1:
@@ -228,6 +243,27 @@ func (d *desk) settings() []settingGroup {
 				conf.Focus = next
 				d.save("focus", conf.Focus)
 				d.dirty = true
+				return nil
+			},
+		},
+		{
+			name:    tr("在等你回", "Waiting for you"),
+			note:    askNote,
+			options: dayOpts,
+			picked:  dayPick,
+			choose: func(i int) tea.Cmd {
+				next := dayVals[i]
+				if next == askDays && (next != defaultAskDays || conf.Ask.Days == nil) {
+					return nil
+				}
+				if next == defaultAskDays {
+					conf.Ask.Days = nil
+				} else {
+					v := next
+					conf.Ask.Days = &v
+				}
+				d.save("ask", conf.Ask)
+				d.plan, d.pages, d.dirty = nil, [4]page{}, true
 				return nil
 			},
 		},
