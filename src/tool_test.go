@@ -496,6 +496,52 @@ func TestNamesResumeMatch(t *testing.T) {
 	}
 }
 
+func runHook(t *testing.T, e *env, tool string, in m) (int, string) {
+	b, _ := json.Marshal(in)
+	var stdout, stderr bytes.Buffer
+	code := Hook(e.home, tool, bytes.NewReader(b), &stdout, &stderr)
+	return code, stdout.String() + stderr.String()
+}
+
+func TestHook(t *testing.T) {
+	e := newEnv(t)
+	p := e.claude("a1", "cli")
+	code, msg := runHook(t, e, "claude", m{"session_id": "a1", "transcript_path": p, "prompt": "aise 修登入 bug "})
+	if code != 2 || !strings.Contains(msg, "修登入 bug") {
+		t.Fatalf("set: code=%d msg=%q", code, msg)
+	}
+	if !strings.Contains(readFile(t, p), `"customTitle":"修登入 bug"`) {
+		t.Fatal("claude custom-title not appended")
+	}
+	code, msg = runHook(t, e, "claude", m{"session_id": "a1", "transcript_path": p, "prompt": "  aise\n"})
+	if code != 2 || !strings.Contains(msg, "修登入 bug") || !strings.Contains(msg, "ID  a1") {
+		t.Fatalf("show: code=%d msg=%q", code, msg)
+	}
+	code, msg = runHook(t, e, "claude", m{"session_id": "new", "transcript_path": filepath.Join(e.home, "missing.jsonl"), "prompt": "aise 第一句就命名"})
+	if code != 2 || !strings.Contains(msg, "已命名") || NewHub(e.home).names["claude:new"] != "第一句就命名" {
+		t.Fatalf("first prompt: code=%d msg=%q", code, msg)
+	}
+	for _, prompt := range []string{"aisex 測試", "請 aise 測試", "AISE 測試", "", "aise 的 TUI 有 bug\n請看 tui.go"} {
+		if code, msg := runHook(t, e, "codex", m{"session_id": "x9", "prompt": prompt}); code != 0 || msg != "" {
+			t.Errorf("prompt %q: code=%d msg=%q", prompt, code, msg)
+		}
+	}
+	code, _ = runHook(t, e, "codex", m{"session_id": "x9", "prompt": "aise 第二個"})
+	if code != 2 || NewHub(e.home).names["codex:x9"] != "第二個" {
+		t.Fatalf("codex: %d %v", code, NewHub(e.home).names)
+	}
+	if code, msg := runHook(t, e, "codex", m{"session_id": "x2", "prompt": "aise"}); code != 2 || !strings.Contains(msg, "ID  x2") {
+		t.Fatalf("unnamed: %d %q", code, msg)
+	}
+	code, msg = runHook(t, e, "agy", m{"hook_event_name": "UserPromptSubmit", "session_id": "g9", "prompt": "aise 第三個"})
+	if want := `{"decision":"deny","reason":"aise: 已命名：第三個"}` + "\n"; code != 0 || msg != want || NewHub(e.home).names["agy:g9"] != "第三個" {
+		t.Fatalf("agy: %d %q", code, msg)
+	}
+	if code, msg := runHook(t, e, "agy", m{"session_id": "g9", "prompt": "一般訊息"}); code != 0 || msg != "" {
+		t.Fatalf("agy 放行: %d %q", code, msg)
+	}
+}
+
 func TestAgyRunning(t *testing.T) {
 	e := newEnv(t)
 	presence := filepath.Join(e.home, "presence")
@@ -555,5 +601,87 @@ func TestRemoveByCLI(t *testing.T) {
 		if got := readFile(t, p+".log"); got != want {
 			t.Errorf("%s %s", tool, got)
 		}
+	}
+}
+
+func TestAgyPreInvocation(t *testing.T) {
+	e := newEnv(t)
+	path := filepath.Join(e.home, "transcript.jsonl")
+	input := m{"type": "USER_INPUT", "source": "USER_EXPLICIT"}
+	writeJSONL(t, path, input)
+	p := m{"hookEventName": "PreInvocation", "conversationId": "root", "rootConversationId": "root",
+		"lastUserInput": "aise 新名稱", "transcriptPath": path, "invocationNum": 0}
+	call := func(handled, stop bool) {
+		t.Helper()
+		code, msg := runHook(t, e, "agy", p)
+		if code != 0 || handled != (msg != "") {
+			t.Fatalf("exit=%d, output=%q", code, msg)
+		}
+		if !handled {
+			return
+		}
+		var out struct {
+			TerminationBehavior string
+			InjectSteps         []struct{ ErrorMessage struct{ UserMessage string } }
+		}
+		must(t, json.Unmarshal([]byte(msg), &out))
+		if (out.TerminationBehavior == "terminate") != stop || len(out.InjectSteps) != 1 ||
+			!strings.Contains(out.InjectSteps[0].ErrorMessage.UserMessage, "新名稱") {
+			t.Fatal(msg)
+		}
+	}
+	p["conversationId"] = "child"
+	call(false, false)
+	p["conversationId"] = "root"
+	call(true, true)
+	if NewHub(e.home).names["agy:root"] != "新名稱" {
+		t.Fatal("name not saved")
+	}
+	ack := m{"type": "ERROR_MESSAGE", "source": "SYSTEM_SDK", "error": "aise: 已命名：新名稱"}
+	writeJSONL(t, path, input, ack, m{"type": "GENERIC"})
+	call(false, false) // 背景工作結束，仍是 invocationNum 0
+	p["invocationNum"] = 2
+	writeJSONL(t, path, input, ack, input, m{"type": "GENERIC"})
+	call(true, false)
+	p["lastUserInput"] = "一般訊息"
+	call(false, false)
+}
+
+func TestAgyRename(t *testing.T) {
+	e := newEnv(t)
+	dir := filepath.Join(e.home, ".gemini/antigravity-cli")
+	execDB(t, filepath.Join(dir, "conversation_summaries.db"),
+		"create table conversation_summaries (conversation_id text, title text, preview text, last_modified_time datetime, last_user_input_time datetime, workspace_uris text, nesting_depth integer)",
+		"insert into conversation_summaries values ('g1','船','','0001-01-01 00:00:00+00:00','0001-01-01 00:00:00+00:00','[]',0),('g2','自動標題','',null,null,'[]',0)")
+	history := filepath.Join(dir, "history.jsonl")
+	const renamed = 1796000000000
+	rename := func(s string) m {
+		return m{"type": "slash_command", "conversationId": "g1", "timestamp": renamed, "display": "/rename " + s}
+	}
+	writeJSONL(t, history, rename("舊名"), rename("船"), m{"conversationId": "g2", "display": "/rename 討論"})
+	d := newDesk(e.hub)
+	if listed(d) != "g1" || d.cur.name != "船" {
+		t.Fatalf("named=%q", listed(d))
+	}
+	if d.cur.when.UnixMilli() != renamed {
+		t.Fatalf("time of /rename before first prompt = %v", d.cur.when)
+	}
+	writeJSONL(t, history, rename("新 船"), m{"conversationId": "g1", "display": "下一句"})
+	d.reread()
+	if d.cur.name != "新 船" {
+		t.Fatalf("cached name: %q", d.cur.name)
+	}
+	if _, s := runHook(t, e, "agy", m{"session_id": "g1", "prompt": "aise"}); !strings.Contains(s, "新 船") || !strings.Contains(s, "g1") {
+		t.Fatal(s)
+	}
+	must(t, e.hub.Rename(d.cur.s, "自訂名"))
+	d.reread()
+	if d.cur.name != "自訂名" {
+		t.Fatal(d.cur.name)
+	}
+	must(t, e.hub.Rename(d.cur.s, ""))
+	d.reread()
+	if listed(d) != "" {
+		t.Fatal("removed name came back")
 	}
 }

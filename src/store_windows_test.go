@@ -62,6 +62,37 @@ func TestPrepareCmdBatchEscaping(t *testing.T) {
 	}
 }
 
+// 驗證 Windows hook 指令格式相容 Git Bash（Claude）與 PowerShell（Codex）
+func TestWindowsHookCommand(t *testing.T) {
+	if got := hookCommand("claude", `C:\Users\alice\bin\aise.exe`); got != "C:/Users/alice/bin/aise.exe hook claude" {
+		t.Fatalf("claude hook = %q", got)
+	}
+	if got := hookCommand("claude", `C:\Program Files\aise\aise.exe`); got != `"C:/Program Files/aise/aise.exe" hook claude` {
+		t.Fatalf("claude spaced hook = %q", got)
+	}
+	spaced := hookCommand("codex", `D:\My Tools\aise.exe`)
+	if spaced != `& "D:\My Tools\aise.exe" hook codex` {
+		t.Fatalf("codex spaced hook = %q", spaced)
+	}
+	if !(hookEntry{"command", spaced}).ours("codex") {
+		t.Fatalf("ours() missed PowerShell & hook: %q", spaced)
+	}
+	const bin = "C:\\R&D(arm)\\$tools`1\\aise.exe"
+	for tool, want := range map[string]string{
+		"claude": "\"C:/R&D(arm)/\\$tools\\`1/aise.exe\" hook claude",
+		"codex":  "& \"C:\\R&D(arm)\\`$tools``1\\aise.exe\" hook codex",
+		"agy":    `"` + bin + `" hook agy`,
+	} {
+		got := hookCommand(tool, bin)
+		if got != want {
+			t.Errorf("%s hook = %q, want %q", tool, got, want)
+		}
+		if !(hookEntry{"command", got}).ours(tool) {
+			t.Errorf("ours() missed %q", got)
+		}
+	}
+}
+
 // 離線 UNC 根路徑不觸發 slice panic
 func TestNearbyWindowsUNCRoot(t *testing.T) {
 	e := newEnv(t)

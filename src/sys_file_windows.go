@@ -64,6 +64,30 @@ func quoteBatchArg(s string) string {
 	return `"` + s + strings.Repeat(`\`, slashes) + `"`
 }
 
+// shortWinPath 轉成不含空白的 8.3 短路徑，讓 PowerShell 與 cmd.exe 都不必對執行檔路徑加引號。
+func shortWinPath(p string) string {
+	if !strings.Contains(p, " ") {
+		return p
+	}
+	in, err := windows.UTF16PtrFromString(p)
+	if err != nil {
+		return p
+	}
+	buf := make([]uint16, len(p)+1)
+	n, err := windows.GetShortPathName(in, &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 {
+		return p
+	}
+	if int(n) >= len(buf) {
+		buf = make([]uint16, n+1)
+		n, err = windows.GetShortPathName(in, &buf[0], uint32(len(buf)))
+		if err != nil || n == 0 || int(n) >= len(buf) {
+			return p
+		}
+	}
+	return windows.UTF16ToString(buf[:n])
+}
+
 // prepareCmd 保護透過 .cmd/.bat（如 npm wrapper）啟動的外部指令，避免 cmd.exe 展開元字元造成命令注入。
 func prepareCmd(cmd *exec.Cmd) error {
 	if cmd.Err != nil {

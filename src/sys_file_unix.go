@@ -28,3 +28,5 @@ func systemLang() string {
 }
 
 func prepareCmd(*exec.Cmd) error { return nil }
+
+func shortWinPath(p string) string { return p }

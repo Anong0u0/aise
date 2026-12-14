@@ -1,0 +1,7 @@
+{
+  "aise": {
+    "PreInvocation": [
+      {"type": "command", "command": "aise hook agy", "timeout": 5}
+    ]
+  }
+}

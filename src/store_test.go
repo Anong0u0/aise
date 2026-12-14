@@ -299,6 +299,11 @@ func TestBrokenSavedFiles(t *testing.T) {
 			t.Errorf("%s 壞了還照常打開", path)
 		}
 		if path == e.hub.namesPath() {
+			for _, prompt := range []string{"aise", "aise 乙"} {
+				if _, msg := runHook(t, e, "codex", m{"session_id": "a", "prompt": prompt}); !strings.Contains(msg, path) {
+					t.Errorf("%s：%s", prompt, msg)
+				}
+			}
 			if e.hub.Load(); e.hub.names["codex:a"] != "甲" {
 				t.Error("開著的時候壞掉，名字不見了")
 			}

@@ -1,0 +1,5 @@
+{
+  "name": "aise-preinvocation",
+  "version": "1.0.0",
+  "description": "Name sessions when UserPromptSubmit is unavailable. Names may reach the model."
+}

@@ -17,6 +17,9 @@ func usage() string {
 aise list             以 TSV 列出(工具、id、更新時間、執行中、自訂名、標題、目錄)，含自動化 session
 aise add <工具> [參數]  加別的工具，要支援 ACP 才行。參數是啟動 ACP 用的，不寫就自己從 --help 找
 aise remove <工具>    不再列出這個工具，用 aise add 加回來
+aise setup            在 claude、codex、agy 裝 hook，打 "aise 名字" 命名，打 "aise" 查 ID
+                      agy 命名句可能送給模型，要保密請在 aise 按 n
+aise setup --remove   移除上面裝的，刪掉 aise 前先執行
 aise --version        版本
 
 設定檔 ~/.config/aise/config.json，每一項都可以不寫：
@@ -34,6 +37,9 @@ folders 請直接改設定檔，其餘項目在 aise 裡按 , 就能改`,
 aise list                print as TSV (tool, id, updated, running, name, title, folder), automated sessions included
 aise add <tool> [args]   add another tool that supports ACP; args start it in ACP mode, found from --help if omitted
 aise remove <tool>       stop listing a tool; aise add brings it back
+aise setup               install hooks for claude, codex and agy. Type "aise <name>" to name a session, "aise" to see its ID
+                         agy may send names to the model. For private names, press n in aise
+aise setup --remove      remove what setup installed; run it before deleting aise
 aise --version           print the version
 
 Config file ~/.config/aise/config.json, every key is optional:
@@ -117,6 +123,18 @@ func Main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case args[0] == "setup" && len(args) == 1:
+		if err := setupTools(home, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "aise:", err)
+			os.Exit(1)
+		}
+	case args[0] == "setup" && len(args) == 2 && args[1] == "--remove":
+		if err := removeSetup(home, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "aise:", err)
+			os.Exit(1)
+		}
+	case args[0] == "hook" && len(args) == 2:
+		os.Exit(Hook(home, args[1], os.Stdin, os.Stdout, os.Stderr))
 	case args[0] == "list" && len(args) == 1:
 		hub := openHub(home)
 		defer hub.Close()
