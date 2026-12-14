@@ -1,6 +1,8 @@
 module github.com/Anong0u0/aise/uat
 
-go 1.27.5
+go 1.27.0
+
+toolchain go1.27.5
 
 require (
 	charm.land/cvt v1.0.0

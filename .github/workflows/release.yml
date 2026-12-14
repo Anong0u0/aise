@@ -1,0 +1,31 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - run: |
+          tag=$GITHUB_REF_NAME
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-.+)?$ ]] || { echo "invalid release tag: $tag" >&2; exit 1; }
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: scripts/dist.sh
+      - run: |
+          args=()
+          [[ $GITHUB_REF_NAME == *-* ]] && args+=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag "${args[@]}"
+        env:
+          GH_TOKEN: ${{ github.token }}

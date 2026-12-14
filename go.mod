@@ -1,6 +1,8 @@
 module github.com/Anong0u0/aise
 
-go 1.27.5
+go 1.27.0
+
+toolchain go1.27.5
 
 require (
 	charm.land/bubbletea/v2 v2.3.0

@@ -1,0 +1,33 @@
+name: test
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, macos-26-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - run: test -z "$(gofmt -l .)"
+        if: runner.os == 'Linux'
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - run: scripts/patch.sh && go build -modfile=build/go.mod -o aise.exe .
+      - run: go test -count=1 -v .
+        working-directory: uat
+        env:
+          AISE_BIN: ../aise.exe
