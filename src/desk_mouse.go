@@ -3,6 +3,7 @@ package src
 import (
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -233,13 +234,13 @@ func (d *desk) released(at tea.Mouse) tea.Cmd {
 	}
 	if d.mode == finding && s.key != "esc" && s.key != "enter" && s.key != cycleScope && s.key != toggleSky { // 這幾個不結束搜尋打字
 		d.stopFinding()
-	} else if s.key != "esc" && s.key != toggleSky && d.mode == atHelp {
+	} else if s.key != "esc" && s.key != toggleSky && (d.mode == atHelp || d.mode == atSettings && s.key != "enter" && !strings.HasPrefix(s.key, settingKey) || d.mode == atHints && s.key != "enter" && !strings.HasPrefix(s.key, hintKey)) {
 		d.turn(atList) // 點了清單才有的動作
 	}
 	return d.press(s.key, tea.KeyPressMsg{})
 }
 
-// wheel 捲滑鼠底下那一欄：左欄移動選中項，其餘捲畫面
+// wheel 捲滑鼠底下那一欄：左欄與設定頁移動選中項，其餘捲畫面
 func (d *desk) wheel(at tea.Mouse) {
 	step := 1
 	if at.Button == tea.MouseWheelUp {
@@ -257,8 +258,18 @@ func (d *desk) wheel(at tea.Mouse) {
 	switch {
 	case d.chartShown():
 		d.roll(by)
+	case d.mode == atSettings && (talk == 0 || at.X > list):
+		if n := d.settingCount(); n > 0 {
+			d.pick = max(0, min(n-1, d.pick+step))
+		}
+		d.follow = true
+	case d.mode == atHints && (talk == 0 || at.X > list):
+		if n := d.hintRowCount(); n > 0 {
+			d.hintPick = max(0, min(n-1, d.hintPick+step))
+		}
+		d.follow = true
 	case d.mode.paged() && (talk == 0 || at.X > list):
-		d.scroll += by
+		d.scroll, d.follow = d.scroll+by, false
 	case talk == 0 && d.focus == onList || talk > 0 && at.X <= list:
 		d.stepList(step)
 	case talk == 0 || at.X <= list+talk+1:

@@ -13,7 +13,7 @@ func (d *desk) paintAsk(f *frame) {
 		color            rgb
 	}{
 		'D': {tr("永久刪除這段對話？", "Delete this session for good?"), tr("整段對話紀錄會刪掉，救不回來。", "The whole transcript is deleted and can't be recovered."), tr("永久刪除", "Delete"), hex("ff8a80")},
-		'I': {tr("忽略這段對話？", "Ignore this session?"), tr("之後不再列出。對話紀錄還在。", "It won't be listed again. The transcript is kept."), tr("忽略", "Ignore"), askColor},
+		'I': {tr("忽略這段對話？", "Ignore this session?"), fmt.Sprintf(tr("之後不再列出，要還原可以到設定（%s）。對話紀錄還在。", "It won't be listed again. You can restore it in settings (%s). The transcript is kept."), d.label(",")), tr("忽略", "Ignore"), askColor},
 		'd': {tr("拿掉這段的名字？", "Remove this session's name?"), tr("名字不會留底，要用得重打。", "The name isn't kept. You would have to type it again."), tr("拿掉名字", "Remove"), askColor},
 		'e': {tr("這段還開著，再開一個？", "This session is already open. Open it again?"), tr("同一段對話會同時開在兩個地方。", "The same session would be open in two places."), tr("再開一個", "Open again"), askColor},
 	}[d.todo]
@@ -43,32 +43,39 @@ func (d *desk) describe(s Session, name string, n int) []line {
 }
 
 func (d *desk) boxed() bool {
-	return d.todo != 0 || d.mode == naming || d.mode == placing
+	return d.todo != 0 || d.mode == naming || d.mode == placing || d.mode == filling || d.mode == binding
 }
 
-// paintForm 是要打字的小視窗：命名、換資料夾
+// paintForm 是要打字或按鍵的小視窗：命名、換資料夾、設定
 func (d *desk) paintForm(f *frame) {
 	w := min(d.w-4, 76)
 	n := w - 2 - 2*pad
-	title, yes := "", tr("存", "save")
+	title, note, yes := d.form.title, d.form.note, tr("存", "save")
 	var which []line
 	switch d.mode {
 	case naming:
-		title = tr("命名這段對話", "Name this session")
+		title, note = tr("命名這段對話", "Name this session"), ""
 		which = append(d.describe(d.target, "", n), nil)
 	case placing:
-		title, yes = tr("資料夾不在了，要在哪裡接續？", "The folder is gone. Resume where?"), tr("接續", "resume")
+		title, note, yes = tr("資料夾不在了，要在哪裡接續？", "The folder is gone. Resume where?"), "", tr("接續", "resume")
 		which = append(d.describe(d.target, d.hub.DisplayName(d.target), n), nil)
 	}
 	ls := append([]line{nil, {{text: title, ink: inkTitle, bold: true}}, nil}, which...)
-	cancel := run{text: tr("Esc 取消", "Esc cancel"), ink: inkDim, key: "esc"}
-	d.room = n
-	typed, _ := d.field.view(n)
-	enter := run{text: "Enter " + yes, ink: inkMain, key: "enter"}
-	if d.mode == placing && !isDir(d.place()) {
-		enter = run{text: tr("沒有這個資料夾", "No such folder"), ink: inkAsk}
+	if note != "" {
+		ls = append(append(ls, wrap(line{{text: note, ink: inkBody}}, n)...), nil)
 	}
-	ls = append(ls, line{{text: padRight(typed, n), ink: inkMain, bold: true, key: onField}}, nil, line{enter, {text: "     "}, cancel}, nil)
+	cancel := run{text: tr("Esc 取消", "Esc cancel"), ink: inkDim, key: "esc"}
+	if d.mode == binding {
+		ls = append(ls, line{cancel}, nil)
+	} else {
+		d.room = n
+		typed, _ := d.field.view(n)
+		enter := run{text: "Enter " + yes, ink: inkMain, key: "enter"}
+		if d.mode == placing && !isDir(d.place()) {
+			enter = run{text: tr("沒有這個資料夾", "No such folder"), ink: inkAsk}
+		}
+		ls = append(ls, line{{text: padRight(typed, n), ink: inkMain, bold: true, key: onField}}, nil, line{enter, {text: "     "}, cancel}, nil)
+	}
 	d.paintBox(f, w, f.accent, ls)
 }
 
@@ -116,6 +123,47 @@ type hint struct {
 	rank          int // 越大越先省略
 }
 
+// hintItem 是設定頁裡可開關的底列提示，順序即預設順序
+type hintItem struct{ id, key, zh, en string }
+
+var hintItems = []hintItem{
+	{"resume", "Enter", "接續", "Resume"},
+	{"move", "↑↓", "換一段", "Move"},
+	{"read", "→", "看內容", "Read"},
+	{"fold", "←", "收起", "Fold"},
+	{"timeline", "Tab", "作息圖", "Timeline"},
+	{"only", "v", "作息圖只看這段", "Timeline of this session"},
+	{"find", "/", "找", "Find"},
+	{"name", "n", "命名", "Name"},
+	{"copyID", "i", "複製 ID", "Copy ID"},
+	{"unnamed", "u", "含未命名", "Unnamed"},
+	{"auto", "a", "含自動化", "Automated"},
+	{"project", "p", "依專案、依時間", "By project, by time"},
+	{"group", "[ ]", "跳組", "Next group"},
+	{"settings", ",", "設定", "Settings"},
+	{"help", "?", "全部按鍵", "All keys"},
+	{"quit", "q", "離開", "Quit"},
+}
+
+var minimalHintIDs = []string{"resume", "find", "name", "timeline", "settings", "help", "quit"}
+
+func hintByID(id string) (hintItem, bool) {
+	for _, h := range hintItems {
+		if h.id == id {
+			return h, true
+		}
+	}
+	return hintItem{}, false
+}
+
+func defaultHintIDs() []string {
+	out := make([]string, len(hintItems))
+	for i, h := range hintItems {
+		out[i] = h.id
+	}
+	return out
+}
+
 // pressOf 是畫面上寫的鍵名按下去是哪個鍵；寫兩個鍵的(↑↓)點不了
 func pressOf(label string) string {
 	if k, ok := map[string]string{"Enter": "enter", "Esc": "esc", "Tab": "tab", "→": "right", "←": "left", tr("空白", "Space"): "space", "PgUp": "pgup", "PgDn": "pgdown"}[label]; ok {
@@ -137,6 +185,21 @@ func (d *desk) hints() []hint {
 		return []hint{{"", "↑↓", tr("換一段", "move"), 0}, {"", "Enter", tr("不再打字", "stop typing"), 1}, {"", "Esc", tr("清掉搜尋", "clear search"), 0}}
 	case d.mode == atHelp:
 		return []hint{{"", "↑↓", tr("捲動", "scroll"), 1}, {"", "Esc", tr("返回", "back"), 0}}
+	case d.mode == atSettings:
+		if s := d.settingAt(d.pick); s != nil && len(s.options) > 0 {
+			return []hint{{"", "↑↓", tr("選一項", "move"), 1}, {"", "←→", tr("切換", "switch"), 0}, {"", "Esc", tr("返回", "back"), 0}}
+		}
+		return []hint{{"", "↑↓", tr("選一項", "move"), 1}, {"", "Enter", tr("改", "change"), 0}, {"", "Esc", tr("返回", "back"), 0}}
+	case d.mode == atHints:
+		n := len(d.activeHintIDs())
+		switch {
+		case d.hintPick == 0:
+			return []hint{{"", "↑↓", tr("選一項", "move"), 1}, {"", "←→", tr("切換檔位", "preset"), 0}, {"", "Esc", tr("回設定", "settings"), 0}}
+		case d.hintPick <= n:
+			return []hint{{"", "↑↓", tr("選一項", "move"), 2}, {"", "←→", tr("調順序", "reorder"), 0}, {"", "Enter", tr("關閉", "hide"), 1}, {"", "Esc", tr("回設定", "settings"), 0}}
+		default:
+			return []hint{{"", "↑↓", tr("選一項", "move"), 1}, {"", "Enter", tr("開啟", "show"), 0}, {"", "Esc", tr("回設定", "settings"), 0}}
+		}
 	case d.focus == onTalk:
 		out := []hint{{"", "Enter", tr("接續", "resume"), 1}, {"", "↑↓", tr("捲動", "scroll"), 0}, {"", "←", list, 0}}
 		if _, _, past := d.widths(); past > 0 {
@@ -157,6 +220,7 @@ func (d *desk) hints() []hint {
 			{"only", "v", only, 1},
 			{"timeline", "Tab", tr("回清單", "list"), 0},
 			{"find", "/", tr("找", "find"), 2},
+			{"settings", ",", tr("設定", "settings"), 3},
 			{"help", "?", tr("全部按鍵", "all keys"), 1},
 			{"quit", "q", tr("離開", "quit"), 1},
 		}
@@ -214,6 +278,7 @@ func (d *desk) listHints() []hint {
 		{"unnamed", "u", unnamed, 2},
 		{"project", "p", by, 3},
 		{"group", "[ ]", tr("跳組", "next group"), 5},
+		{"settings", ",", tr("設定", "settings"), 4},
 		{"help", "?", tr("全部按鍵", "all keys"), 0},
 		{"quit", "q", tr("離開", "quit"), 0},
 	}
@@ -336,7 +401,7 @@ func (d *desk) helpLines(w int) []line {
 		keys [][2]string
 	}{
 		{tr("選一段", "Pick a session"), [][2]string{{"↑ ↓ / j k", tr("換一段", "move")}, {"[ ]", tr("跳到上一組、下一組", "previous or next group")}, {"← →", tr("收起這一組、展開", "fold this group, unfold it")}, {"PgUp PgDn", tr("一次多跳幾段", "jump several at once")}, {"g G", tr("第一段、最後一段", "first, last")}, {"/", fmt.Sprintf(tr("找：名稱、你說過的、它回的，搜中按 %s / %s 換範圍；直接打中文也行", "find in names, your messages, replies; %s / %s change scope"), d.label("u"), d.label("a"))}, {"Esc", tr("清掉搜尋", "clear search")}}},
-		{tr("看", "View"), [][2]string{{"→", tr("進到中間那欄，再按一次到右邊；↑ ↓ 捲動", "go to the middle column, again for the right one; ↑ ↓ scroll")}, {"←", tr("回上一欄", "back one column")}, {"Tab", tr("作息圖，再按一次回清單", "timeline, again for the list")}, {"v", tr("作息圖只看選中那段", "timeline of this session only")}, {"p", tr("依專案、依時間", "by project, by time")}, {"t", tr("換一家工具", "switch tool")}, {"u", tr("列出未命名的", "list unnamed sessions")}, {"a", fmt.Sprintf(tr("列出自動化的（先按 %s）", "list automated sessions (after %s)"), d.label("u"))}, {"r", tr("重讀", "reload")}}},
+		{tr("看", "View"), [][2]string{{"→", tr("進到中間那欄，再按一次到右邊；↑ ↓ 捲動", "go to the middle column, again for the right one; ↑ ↓ scroll")}, {"←", tr("回上一欄", "back one column")}, {"Tab", tr("作息圖，再按一次回清單", "timeline, again for the list")}, {"v", tr("作息圖只看選中那段", "timeline of this session only")}, {"p", tr("依專案、依時間", "by project, by time")}, {"t", tr("換一家工具", "switch tool")}, {"u", tr("列出未命名的", "list unnamed sessions")}, {"a", fmt.Sprintf(tr("列出自動化的（先按 %s）", "list automated sessions (after %s)"), d.label("u"))}, {"r", tr("重讀", "reload")}, {",", tr("設定，按鍵也在裡面改", "settings, including keys")}}},
 		{tr("做", "Do"), [][2]string{{"Enter", tr("接續這段對話", "resume this session")}, {"n", tr("命名", "name")}, {"i", tr("查看並複製 ID，也可以直接點 ID", "show and copy the session ID, or click it")}, {"d", tr("拿掉名字", "remove the name")}, {"D", tr("永久刪除", "delete for good")}, {"I", tr("忽略，之後不再列出", "ignore, never list again")}, {"q", tr("離開", "quit")}}},
 		{tr("打字時", "While typing"), [][2]string{{"← →", tr("移動游標，加 Ctrl 一次一個詞", "move the cursor, with Ctrl by word")}, {"Home End", tr("最前面、最後面", "start, end")}, {"Ctrl+W", tr("刪掉前一個詞", "delete the previous word")}, {"Ctrl+U", tr("刪到最前面", "delete to the start")}, {"Ctrl+K", tr("刪到最後面", "delete to the end")}}},
 		{tr("滑鼠", "Mouse"), [][2]string{{tr("點一下", "Click"), tr("選那一段，或進到那一欄", "pick a session, or go to that column")}, {tr("點兩下", "Double-click"), tr("接續那一段", "resume it")}, {tr("點組名", "Click a group"), tr("收起、展開", "fold, unfold")}, {tr("滾輪", "Wheel"), tr("捲滑鼠在的那一欄", "scroll the column under the pointer")}, {tr("拖曳文字", "Drag text"), tr("選起來，放開就複製", "select it; copied on release")}, {tr("拖分隔線", "Drag divider"), tr("改欄寬，點兩下還原", "resize columns, double-click to reset")}, {tr("點鍵名", "Click a key"), tr("等於按那個鍵，這一頁的也可以", "same as pressing it, on this page too")}, {tr("Shift+拖曳", "Shift+drag"), tr("用終端機自己的選取", "use the terminal's own selection")}}},

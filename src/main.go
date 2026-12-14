@@ -27,7 +27,8 @@ aise --version        版本
   "sky": "now"                             頂欄時間照現在走
   "focus": "beam"                          焦點效果：off 關、soft 柔光（預設）、beam 光束
   "keys": {"name": "m"}                    改過的按鍵
-  "hints": ["find", "name", "quit"]        底列要顯示的提示與順序，[] 是全部隱藏`,
+  "hints": ["find", "name", "quit"]        底列要顯示的提示與順序，[] 是全部隱藏
+folders 請直接改設定檔，其餘項目在 aise 裡按 , 就能改`,
 		`aise                     AI sessions at a glance: claude, codex, agy, plus omp, copilot, opencode, qwen,
                          goose, grok and vibe when installed. Enter resumes, n names, i copies the ID, ? shows all keys
 aise list                print as TSV (tool, id, updated, running, name, title, folder), automated sessions included
@@ -43,7 +44,8 @@ Config file ~/.config/aise/config.json, every key is optional:
   "sky": "now"                             header clock follows current local time
   "focus": "beam"                          focus light: off, soft (default), or beam
   "keys": {"name": "m"}                    keys you changed
-  "hints": ["find", "name", "quit"]        footer hints to show and their order; [] hides all`)
+  "hints": ["find", "name", "quit"]        footer hints to show and their order; [] hides all
+Edit folders in the config file. Press , in aise to change the rest.`)
 }
 
 // version 是 go install 或在打了標籤的 repo 裡編譯時，go 自己寫進去的版本

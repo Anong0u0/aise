@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -288,5 +289,116 @@ func TestFocus(t *testing.T) {
 	press(d, "right", "right")
 	if d.resize(120, 30); d.focus != onTalk {
 		t.Errorf("縮窄以後在第 %d 欄", d.focus)
+	}
+}
+
+func TestSettings(t *testing.T) {
+	e := newEnv(t)
+	e.claude("a", "cli")
+	e.claude("b", "cli")
+	must(t, e.hub.SetName("claude:a", "甲"))
+	must(t, e.hub.Ignore("claude:b"))
+	writeJSONL(t, configPath(e.home), `{"resume": {"codex": ["fake-codex", ""]}, "mine": 1}`)
+	e.hub.conf, _ = readConfig(e.home)
+	must(t, os.MkdirAll(filepath.Join(e.home, "bin"), 0o755))
+	e.fakeCLI("my claude", "log")
+	d := newDesk(e.hub)
+	d.resize(181, 60)
+	choose := func(name string) tea.Cmd {
+		t.Helper()
+		if d.mode != atSettings {
+			press(d, ",")
+		}
+		screen(d)
+		list, _, _ := d.widths()
+		i := slices.IndexFunc(d.strips, func(s strip) bool { return s.x > list && len(s.l) > 1 && strings.TrimSpace(s.l[0].text) == name })
+		return click(d, list+5, d.strips[i].y)
+	}
+	saved := func() string { return strings.Join(strings.Fields(readFile(t, configPath(e.home))), "") }
+
+	// 按鍵：換掉、撞到就對調、按了真的有用、提示跟著變
+	choose("命名")
+	if press(d, "m"); d.mode != atSettings || d.hub.conf.Keys["name"] != "m" {
+		t.Fatalf("改按鍵：%v", d.hub.conf.Keys)
+	}
+	choose("忽略")
+	press(d, "m")
+	if press(d, "esc"); d.hub.conf.Keys["ignore"] != "m" || d.hub.conf.Keys["name"] != "I" {
+		t.Errorf("沒有對調：%v", d.hub.conf.Keys)
+	}
+	if !strings.Contains(saved(), `"keys":{"ignore":"m","name":"I"}`) || !strings.Contains(saved(), `"mine":1`) {
+		t.Errorf("存成 %s", saved())
+	}
+	if press(d, "n"); d.mode != atList {
+		t.Error("換掉的鍵還有作用")
+	}
+	if press(d, "I"); d.mode != naming {
+		t.Error("新的鍵沒有作用")
+	}
+	if press(d, "mI"); d.field.Value() != "甲mI" {
+		t.Errorf("打字時變成 %q", d.field.Value())
+	}
+	if press(d, "esc"); !strings.Contains(screen(d), "I 命名") {
+		t.Error("底下的提示沒有跟著變")
+	}
+	choose("找")
+	if press(d, "j"); !strings.Contains(d.note, "不能") {
+		t.Error("j 也收了")
+	}
+	choose("找")
+	if press(d, "up"); !strings.Contains(d.note, "不能") || d.hub.conf.Keys["find"] != "" {
+		t.Error("方向鍵也收了")
+	}
+	if choose("全部還原預設"); len(d.hub.conf.Keys) > 0 || strings.Contains(saved(), "keys") {
+		t.Errorf("沒有還原：%s", saved())
+	}
+
+	choose("claude")
+	press(d, "ctrl+u", `"my claude" ""`, "enter")
+	if got := d.hub.conf.Resume["claude"]; !slices.Equal(got, []string{"my claude", ""}) || !strings.Contains(saved(), `"codex":["fake-codex",""]`) {
+		t.Errorf("接續的指令 %q，存成 %s", got, saved())
+	}
+	choose("claude")
+	if press(d, "ctrl+u", "nothere", "enter"); !strings.Contains(d.note, "找不到") || d.hub.conf.Resume["claude"][0] != "my claude" {
+		t.Error("沒有的指令也收了")
+	}
+	choose("claude")
+	if press(d, "ctrl+u", "enter"); d.hub.conf.Resume["claude"] != nil {
+		t.Error("清空沒有還原預設")
+	}
+
+	if choose("標題"); d.sky.rows != 3 || !strings.Contains(saved(), `"title":"small"`) {
+		t.Errorf("標題：%d 列，%s", d.sky.rows, saved())
+	}
+	if choose("頂欄時間"); !d.skyNow() || !strings.Contains(saved(), `"sky":"now"`) || !strings.Contains(screen(d), "現在 ") {
+		t.Errorf("頂欄時間：%s", saved())
+	}
+	if choose("頂欄時間"); d.skyNow() || strings.Contains(saved(), "sky") {
+		t.Errorf("頂欄時間換回來：%s", saved())
+	}
+	choose("語言")
+	if choose("Language"); !strings.Contains(screen(d), "修好登入 ") || strings.Contains(screen(d), "不在了") {
+		t.Error("換語言以後，忽略的對話認不出來")
+	}
+	if choose("修好登入"); len(e.hub.ignored) != 0 {
+		t.Error("沒有還原忽略的")
+	}
+	if press(d, "esc", "u"); len(d.found) != 2 {
+		t.Errorf("還原後列出 %s", listed(d))
+	}
+	defer func() { english = false }()
+	if choose("語言"); !english || !strings.Contains(screen(d), "Appearance") || !strings.Contains(saved(), `"lang":"en"`) {
+		t.Error("沒有換成英文")
+	}
+}
+
+func TestArgs(t *testing.T) {
+	for _, argv := range [][]string{{"fake-claude", ""}, {"a b", `C:\x\y.exe`, "--flag=1"}, {"sh", "-c", `echo "x y"`}, {"codex"}} {
+		if got := splitArgs(joinArgs(argv)); !slices.Equal(got, argv) {
+			t.Errorf("%q → %s → %q", argv, joinArgs(argv), got)
+		}
+	}
+	if got := splitArgs(`  a  "b c`); !slices.Equal(got, []string{"a", "b c"}) {
+		t.Errorf("少一個引號：%q", got)
 	}
 }

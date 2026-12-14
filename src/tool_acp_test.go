@@ -224,12 +224,23 @@ func TestACPValidationImposterAndNamedVisibility(t *testing.T) {
 		t.Fatalf("imposter showed error: %q", d.note)
 	}
 
-	// 預設只看命名模式下，有快取對話的 ACP 工具仍出現在 t 切換
+	// 預設只看命名模式下，有快取對話的 ACP 工具仍出現在 t 切換與設定頁
 	omp := e.hub.tool("omp").(*acpTool)
 	_, err = omp.save([]acpSession{{ID: "o1", Title: "unnamed", Updated: time.Now()}})
 	must(t, err)
 	d = newDesk(e.hub)
 	if !slices.Contains(d.toolChoices(), "omp") {
 		t.Fatalf("toolChoices missing omp: %v", d.toolChoices())
+	}
+	foundInSettings := false
+	for _, g := range d.settings() {
+		for _, s := range g.items {
+			if s.name == "omp" && len(s.options) > 0 {
+				foundInSettings = true
+			}
+		}
+	}
+	if !foundInSettings {
+		t.Fatal("settings missing omp in named-only mode")
 	}
 }

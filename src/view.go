@@ -306,9 +306,24 @@ func between(a, b string, w int) line {
 	return line{{text: a + " ", ink: inkTitle, bold: true}, {text: strings.Repeat("─", max(0, w-cells(a)-cells(b)-2)), ink: inkRule}, {text: " " + b, ink: inkDim}}
 }
 
-// paintWide 畫佔掉右邊整塊的內容：全部按鍵
+// paintWide 畫佔掉右邊整塊的內容：全部按鍵、設定、底列提示編輯頁
 func (d *desk) paintWide(f *frame, x, w int) {
-	name, ls := tr("全部按鍵", "All keys"), d.helpLines(w-2*pad)
+	name, ls, at := tr("全部按鍵", "All keys"), d.helpLines(w-2*pad), -1
+	if d.mode == atHints {
+		name = tr("底列提示", "Footer hints")
+		ls, at = d.hintLines(w - 2*pad)
+		if d.follow && d.hintPick == 0 {
+			d.scroll = 0
+		} else if y := at - d.scroll; d.follow && (y < 1 || y > f.rows-2) {
+			d.scroll = at - f.rows/2
+		}
+	} else if d.mode != atHelp {
+		name = tr("設定", "Settings")
+		ls, at = d.settingLines(w - 2*pad)
+		if y := at - d.scroll; d.follow && (y < 1 || y > f.rows-2) { // 用鍵盤走時，選中的那列一直看得到
+			d.scroll = at - f.rows/2
+		}
+	}
 	d.scroll = max(0, min(d.scroll, len(ls)-f.rows))
 	pos := ""
 	if len(ls) > f.rows {
@@ -316,5 +331,8 @@ func (d *desk) paintWide(f *frame, x, w int) {
 	}
 	d.paintHead(f, 0, x, w, 1, between(name, pos, w-2*pad), false)
 	d.paintLines(f, x, w, 1, ls[d.scroll:])
-	d.paintScroll(f, x+w-1, &scrollbar{y: d.sky.rows + 3, rows: f.rows, all: len(ls), top: d.scroll, to: func(top int) { d.scroll = top }})
+	if y := at - d.scroll; at >= 0 && y >= 0 && y < f.rows {
+		d.pane(f, d.sky.rows+3+y, x, w, ls[at], brush{bg: mix(f.shade(y+3, 1), f.accent, .24), alpha: 1, on: true})
+	}
+	d.paintScroll(f, x+w-1, &scrollbar{y: d.sky.rows + 3, rows: f.rows, all: len(ls), top: d.scroll, to: func(top int) { d.scroll, d.follow = top, false }})
 }

@@ -58,7 +58,7 @@ func (d *desk) schedule() tea.Cmd {
 	}
 	wait := time.Second / 30
 	if !d.moving() {
-		if d.blurred || d.mode.typing() || time.Since(d.touched) > restAfter {
+		if d.blurred || d.mode.typing() || d.mode == binding || time.Since(d.touched) > restAfter {
 			return nil
 		}
 		wait = time.Second / 18
@@ -140,6 +140,8 @@ func (d *desk) handle(msg tea.Msg) tea.Cmd {
 		return d.asked(msg)
 	case deletedMsg:
 		return d.deleted(msg)
+	case addedMsg:
+		return d.added(msg)
 	case tea.PasteMsg:
 		if d.mode.typing() {
 			d.field.insert(msg.Content)
@@ -148,7 +150,7 @@ func (d *desk) handle(msg tea.Msg) tea.Cmd {
 	case tea.KeyPressMsg:
 		d.touched, d.mouse.over = time.Now(), false
 		key := msg.String()
-		if d.todo == 0 && !d.mode.typing() {
+		if d.todo == 0 && !d.mode.typing() && d.mode != binding {
 			key = d.hub.conf.Keys.means(key)
 		}
 		return d.press(key, msg)
@@ -210,8 +212,15 @@ func (d *desk) press(key string, k tea.KeyPressMsg) tea.Cmd {
 		return d.fetch()
 	}
 	switch d.mode {
-	case finding, naming, placing:
+	case finding, naming, placing, filling:
 		return d.typing(key, k)
+	case binding:
+		d.bind(key)
+		return nil
+	case atSettings:
+		return d.settingPress(key)
+	case atHints:
+		return d.hintPress(key)
 	case atHelp:
 		switch key {
 		case "enter", "left", "h", "right", "l", "space", "esc", "q", "?":
@@ -307,6 +316,8 @@ func (d *desk) command(key string) tea.Cmd {
 		}
 	case "?":
 		d.turn(atHelp)
+	case ",":
+		d.openSettings()
 	case "/":
 		d.startFinding()
 	case "tab":
@@ -531,7 +542,7 @@ func (d *desk) startFinding() {
 // stopFinding 不再打字，結果留著
 func (d *desk) stopFinding() { d.swap(func() { d.mode = atList }) }
 
-// typing 是打字找、命名、填資料夾。找的時候上下鍵、翻頁鍵結束打字，直接換一段
+// typing 是打字找、命名、填資料夾、填設定。找的時候上下鍵、翻頁鍵結束打字，直接換一段
 func (d *desk) typing(key string, k tea.KeyPressMsg) tea.Cmd {
 	switch key {
 	case "esc":
@@ -542,6 +553,8 @@ func (d *desk) typing(key string, k tea.KeyPressMsg) tea.Cmd {
 				d.mode = atList
 			})
 			return d.fetch()
+		case filling:
+			d.mode = atSettings
 		default:
 			d.mode = atList
 		}
@@ -551,6 +564,8 @@ func (d *desk) typing(key string, k tea.KeyPressMsg) tea.Cmd {
 			return d.named()
 		case placing:
 			return d.placed()
+		case filling:
+			return d.filled()
 		}
 		d.stopFinding()
 	case "up", "down", "pgup", "pgdown":

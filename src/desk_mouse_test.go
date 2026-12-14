@@ -111,6 +111,36 @@ func TestMouseList(t *testing.T) {
 	}
 }
 
+func TestMouseWheelSettings(t *testing.T) {
+	d := fakeDesk(t, 4, 1)
+	d.resize(181, 54)
+	press(d, ",")
+	n := d.settingCount()
+	// 大視窗全部放得下時，設定頁滾輪一格移動一項
+	if roll(d, 120, 20, 3); d.pick != 3 || !d.follow {
+		t.Fatalf("設定頁滾輪下 3 格：pick=%d follow=%v", d.pick, d.follow)
+	}
+	if roll(d, 120, 20, -1); d.pick != 2 {
+		t.Fatalf("設定頁滾輪上 1 格：pick=%d", d.pick)
+	}
+	// 滾過底端不累積超界值，往上 1 格立刻動
+	roll(d, 120, 20, n+10)
+	if d.pick != n-1 {
+		t.Fatalf("設定頁滾到底：pick=%d want=%d", d.pick, n-1)
+	}
+	if roll(d, 120, 20, -1); d.pick != n-2 {
+		t.Fatalf("設定頁從底往上 1 格：pick=%d want=%d", d.pick, n-2)
+	}
+	// 小視窗溢位時自動跟捲；窄視窗（talk==0）同樣有效
+	d.resize(45, 20)
+	d.pick, d.scroll = 0, 0
+	roll(d, 20, 10, 15)
+	screen(d)
+	if d.pick != 15 || d.scroll == 0 {
+		t.Fatalf("窄視窗設定頁滾輪未跟捲：pick=%d scroll=%d", d.pick, d.scroll)
+	}
+}
+
 func TestMouseClicks(t *testing.T) {
 	d := fakeDesk(t, 40, 5)
 	d.resize(181, 53)

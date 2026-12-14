@@ -51,16 +51,20 @@ type deskMode uint8
 const (
 	atList deskMode = iota
 	atHelp
+	atSettings
+	atHints // 設定裡的子畫面：自訂底列提示與順序
 	finding
 	naming
 	placing // 資料夾不在了，打字填要在哪裡接續
+	filling // 設定裡打字
+	binding // 設定裡等你按新的按鍵
 )
 
-func (m deskMode) typing() bool { return m == finding || m == naming || m == placing }
+func (m deskMode) typing() bool { return m == finding || m == naming || m == placing || m == filling }
 
-// paged 是右邊換成全部按鍵
+// paged 是右邊換成全部按鍵、設定或底列提示編輯頁
 func (m deskMode) paged() bool {
-	return m == atHelp
+	return m == atHelp || m == atSettings || m == atHints || m == filling || m == binding
 }
 
 type column uint8
@@ -119,7 +123,11 @@ type desk struct {
 	hadChart   bool // 上一次開合之前，畫面上是不是作息圖
 	alone      bool // 作息圖只看選中那段
 	scroll     int
+	follow     bool // 設定捲到選中的那列
+	pick       int
+	hintPick   int
 	field      input
+	form       form
 	room       int // 打字框寬度
 	fieldX     int
 	fieldY     int
@@ -283,6 +291,9 @@ func (d *desk) reload(scope loadScope, keep string) {
 	done := make(chan struct{})
 	go func() { d.talks.refresh(); close(done) }()
 	d.hub.load(scope, true)
+	if d.mode.paged() && d.mode != atHelp {
+		d.hub.load(browseSessions, false) // 設定裡要列出忽略的，可能是平常不列的
+	}
 	<-done
 	d.setNow(time.Now())
 	d.gather(keep)

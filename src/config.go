@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -38,6 +39,23 @@ func readConfig(home string) (config, error) {
 		return c, errors.New(path + ": " + err.Error())
 	}
 	return c, nil
+}
+
+// saveConfig 只改一項，其他的照使用者寫的留著；空的就拿掉這一項
+func saveConfig(home, name string, value any) error {
+	if _, err := readConfig(home); err != nil { // 開著的時候被改壞了，別蓋掉
+		return err
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	_, err = update(configPath(home), func(m map[string]json.RawMessage) {
+		if m[name] = raw; slices.Contains([]string{"null", `""`, "{}"}, string(raw)) {
+			delete(m, name)
+		}
+	})
+	return err
 }
 
 var english bool
