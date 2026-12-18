@@ -23,6 +23,11 @@ func localPath(p string) string { return p }
 
 func display() []tea.ProgramOption { return nil }
 
+func writeScreen(f *os.File, b []byte) error {
+	_, err := f.Write(b)
+	return err
+}
+
 func systemLang() string {
 	return cmp.Or(os.Getenv("LC_ALL"), os.Getenv("LC_MESSAGES"), os.Getenv("LANG"))
 }

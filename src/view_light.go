@@ -113,15 +113,17 @@ func (d *desk) runs(f *frame, y, at, end int, l line, b brush) int {
 		if r.key == onField {
 			d.fieldX, d.fieldY = at, y
 		}
-		if i == 0 || r.key != l[i-1].key {
+		if r.key == "" {
+			hot = false
+		} else if i == 0 || r.key != l[i-1].key {
 			to := at
 			for j := i; j < len(l) && l[j].key == r.key; j++ {
 				to += cells(l[j].text)
 			}
-			if to = min(to, end); r.key != "" && to > at {
+			if to = min(to, end); to > at {
 				d.spot(spot{x0: at, y0: y, x1: to, y1: y + 1, key: r.key})
 			}
-			hot = r.key != "" && r.key != onField && d.hot(y, at, to)
+			hot = r.key != onField && d.hot(y, at, to)
 		}
 		s := r.text
 		if at+cells(s) > end {
@@ -132,6 +134,9 @@ func (d *desk) runs(f *frame, y, at, end int, l line, b brush) int {
 			ink = whiteColor
 		}
 		at = d.canvas.put(y, at, end, s, ink, r.bold || b.on && r.ink == inkName)
+		if r.ink != inkHit && r.key != onField && !hot {
+			continue
+		}
 		for i := from; i < at; i++ {
 			if c := &d.canvas.row(y)[i]; r.ink == inkHit {
 				c.bg = askColor
@@ -158,7 +163,8 @@ func highlight(l line, hits [][]rune) line {
 	if len(hits) == 0 {
 		return l
 	}
-	var low []rune
+	var short [96]rune
+	low := short[:0]
 	for _, r := range l {
 		for _, c := range r.text {
 			if r.mute {
@@ -168,7 +174,11 @@ func highlight(l line, hits [][]rune) line {
 			}
 		}
 	}
-	hit, any := make([]bool, len(low)), false
+	var mask [96]bool
+	hit, any := mask[:], false
+	if len(low) > len(mask) {
+		hit = make([]bool, len(low))
+	}
 	for _, h := range hits {
 		for i := 0; i+len(h) <= len(low); i++ {
 			if slices.Equal(low[i:i+len(h)], h) {
@@ -182,7 +192,7 @@ func highlight(l line, hits [][]rune) line {
 	if !any {
 		return l
 	}
-	var out line
+	out := make(line, 0, len(l)+2)
 	n := 0
 	for _, r := range l {
 		from := 0

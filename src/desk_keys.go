@@ -13,10 +13,16 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-func (d *desk) Init() tea.Cmd { return tea.Batch(d.fetch(), nextMinute(), d.ask("")) }
+func (d *desk) Init() tea.Cmd {
+	// 讓終端機的首幀計時與資料載入重疊。
+	if d.talks == nil {
+		d.loadInitial()
+	}
+	return tea.Batch(d.fetch(), nextMinute(), d.ask(""))
+}
 
 type (
-	frameMsg   struct{}
+	frameMsg   struct{ id uint64 }
 	minuteMsg  struct{}
 	refreshMsg struct{}
 	resumedMsg struct {
@@ -51,33 +57,52 @@ func (d *desk) moving() bool {
 	return d.t < d.sweepUntil || d.t < 1.6 || d.t-d.movedAt < 1.7 || d.t-d.turnedAt < 1.2 || math.Abs(v) > .02 || math.Abs(h-d.sun.to) > .02
 }
 
+func (d *desk) holdingTitle() bool {
+	return d.t < d.movedAt && d.t >= d.sweepUntil && d.t-d.turnedAt >= .5
+}
+
 // schedule 排下一張畫面。打字時天空停著，輸入法的候選字才不會跟著游標閃
 func (d *desk) schedule() tea.Cmd {
-	if d.ticking || d.w == 0 {
+	if d.w == 0 || d.blurred {
+		return nil
+	}
+	slow := d.t >= d.sweepUntil && !d.moving()
+	if d.ticking && (slow || !d.tickSlow) {
 		return nil
 	}
 	wait := time.Second / 30
-	if !d.moving() {
-		if d.blurred || d.mode.typing() || d.mode == binding || time.Since(d.touched) > restAfter {
+	if slow {
+		if d.mode.typing() || d.mode == binding || time.Since(d.touched) > restAfter {
 			return nil
 		}
 		wait = time.Second / 18
+	} else if d.holdingTitle() {
+		wait = max(wait, min(time.Second/10, time.Duration((d.movedAt-d.t)*float64(time.Second))))
 	}
-	d.ticking = true
+	d.ticking, d.tickSlow = true, slow
+	d.tickID++
+	id := d.tickID
 	if time.Since(d.last) > wait { // 停過再動：從這一刻接著走
 		d.last = time.Now()
 	}
-	return tea.Tick(wait, func(time.Time) tea.Msg { return frameMsg{} })
+	return tea.Tick(wait, func(time.Time) tea.Msg { return frameMsg{id} })
 }
 
 func (d *desk) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := d.handle(msg)
-	return d, tea.Batch(cmd, d.refreshOnFocus(), d.schedule())
+	refresh := d.refreshOnFocus()
+	if d.mode == atList && len(d.asking) == 0 && d.pending == nil {
+		d.useWorkers(false)
+	}
+	return d, tea.Batch(cmd, refresh, d.schedule())
 }
 
 func (d *desk) handle(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case frameMsg:
+		if msg.id != d.tickID {
+			return nil
+		}
 		now := time.Now()
 		d.t += min(.25, now.Sub(d.last).Seconds())
 		d.last, d.ticking = now, false
@@ -86,6 +111,8 @@ func (d *desk) handle(msg tea.Msg) tea.Cmd {
 			d.shine()
 		}
 		return nextMinute()
+	case firstSizeMsg:
+		d.resize(msg.Width, msg.Height)
 	case tea.WindowSizeMsg:
 		if d.w == msg.Width && d.h == msg.Height {
 			return nil
@@ -99,21 +126,29 @@ func (d *desk) handle(msg tea.Msg) tea.Cmd {
 		d.refreshTimer = false
 	case tea.FocusMsg:
 		if d.blurred {
+			// 在背景停完的短動畫不必回來再播一遍。
+			d.t += min(2, time.Since(d.blurredAt).Seconds())
+			d.last, d.dirty = time.Now(), true
 			d.refreshPending = true
 		}
 		d.blurred, d.touched = false, time.Now()
 	case tea.BlurMsg:
+		if !d.blurred {
+			d.blurredAt = time.Now()
+		}
+		if d.t < d.sweepUntil {
+			d.dirty = true // 停在原本的底色，不讓掃光留在背景。
+		}
 		d.blurred, d.sweepUntil = true, 0
+		d.tickID++
+		d.ticking = false
 	case repliesMsg:
 		if msg.generation != d.generation {
 			return nil
 		}
-		tops, view := d.tops, d.view
 		d.answers(msg.convos, msg.stored)
-		if cur := d.cur; d.searching() {
-			if d.search(d.query); d.cur == cur {
-				d.tops, d.view = tops, view
-			}
+		if d.searching() {
+			d.updateHits(msg.convos)
 		}
 		return d.fetch()
 	case relocatedMsg:
@@ -140,6 +175,16 @@ func (d *desk) handle(msg tea.Msg) tea.Cmd {
 		return d.asked(msg)
 	case deletedMsg:
 		return d.deleted(msg)
+	case *copiedMsg:
+		if d.copying == msg {
+			d.copying = nil
+			if d.note == "" {
+				d.note, d.dirty = msg.note, true
+				if msg.err != nil {
+					d.note = tr("複製失敗：", "Couldn't copy: ") + msg.err.Error()
+				}
+			}
+		}
 	case addedMsg:
 		return d.added(msg)
 	case tea.PasteMsg:
@@ -155,9 +200,14 @@ func (d *desk) handle(msg tea.Msg) tea.Cmd {
 		}
 		return d.press(key, msg)
 	case tea.MouseMotionMsg:
-		if d.touched, d.dirty = time.Now(), true; d.mouse.held {
+		d.touched = time.Now()
+		if d.mouse.held {
 			d.dragged(msg.Mouse())
+			if d.picked.on && d.mouse.drag == nil {
+				break
+			}
 		}
+		d.dirty = true
 	case tea.MouseClickMsg:
 		d.touched = time.Now()
 		return d.pressed(msg.Mouse())
@@ -172,7 +222,7 @@ func (d *desk) handle(msg tea.Msg) tea.Cmd {
 
 // press 做一個鍵的事，按鍵盤和點畫面都走這裡；k 只有打字時用
 func (d *desk) press(key string, k tea.KeyPressMsg) tea.Cmd {
-	d.note, d.dirty, d.picked = "", true, picked{}
+	d.note, d.copying, d.dirty, d.picked = "", nil, true, picked{}
 	if d.quitting || d.leaving {
 		return nil
 	}
@@ -408,8 +458,7 @@ func (d *desk) act(key string) tea.Cmd {
 	case "enter":
 		return d.open()
 	case "i":
-		d.note = tr("已複製 ID  ", "Copied ID  ") + oneLine(s.ID)
-		return copyText(s.ID)
+		return d.copyText(s.ID, tr("已複製 ID  ", "Copied ID  ")+oneLine(s.ID))
 	case "n":
 		d.mode, d.target = naming, s
 		d.field.SetValue(d.hub.DisplayName(s))
@@ -533,6 +582,7 @@ func (d *desk) toggleChart() {
 }
 
 func (d *desk) startFinding() {
+	d.useWorkers(true)
 	d.swap(func() {
 		d.mode, d.focus, d.chartFound = finding, onList, false
 		d.field.SetValue(d.query)
@@ -587,7 +637,11 @@ func (d *desk) typed() tea.Cmd {
 		return nil
 	}
 	d.list = listView{}
-	d.search(d.field.Value())
+	q, candidates := d.field.Value(), d.convos
+	if d.searching() && strings.HasPrefix(q, d.query) {
+		candidates = d.found // 在尾端加字只會縮小範圍，回覆稍後進來會另行比對。
+	}
+	d.searchIn(q, candidates)
 	if order := d.order(); d.searching() && len(order) > 0 {
 		d.choose(order[0])
 	}

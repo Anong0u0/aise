@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/Anong0u0/aise/src/startup"
+	"github.com/charmbracelet/colorprofile"
 )
 
 func usage() string {
@@ -69,13 +72,36 @@ func version() string {
 	return "unknown"
 }
 
-func clean(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
-			return ' '
+func appendTitle(line []byte, title string) []byte {
+	n := 0
+	for _, r := range title {
+		if n == 80 {
+			break
 		}
-		return r
-	}, s)
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			r = ' '
+		}
+		line = utf8.AppendRune(line, r)
+		n++
+	}
+	return line
+}
+
+func (h *Hub) list(out *bufio.Writer) {
+	line := make([]byte, 0, 512)
+	for _, s := range h.Sessions {
+		line = append(line[:0], s.Tool...)
+		line = append(append(line, '\t'), s.ID...)
+		line = s.Updated.Local().AppendFormat(append(line, '\t'), "2006-01-02 15:04")
+		line = append(line, '\t')
+		if s.Running {
+			line = append(line, '*')
+		}
+		line = append(append(line, '\t'), h.DisplayName(s)...)
+		line = appendTitle(append(line, '\t'), s.Title)
+		line = append(append(line, '\t'), s.Cwd...)
+		out.Write(append(line, '\n'))
+	}
 }
 
 func isHelp(s string) bool { return s == "-h" || s == "--help" }
@@ -105,22 +131,43 @@ func Main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	args := os.Args[1:]
+	if startup.Pending != nil {
+		english = wantEnglish(startup.Language)
+		os.Exit(applyNaming(home, args[1], startup.Pending, os.Stdout, os.Stderr))
+	}
+	// 大多是短 I/O。核心多時避免為每一批小檔案喚醒大量執行緒。
+	var loadProcs int
+	if (len(args) == 0 || len(args) == 1 && args[0] == "list" || len(args) <= 2 && args[0] == "asks" && !wantsHelp(args)) && os.Getenv("GOMAXPROCS") == "" {
+		loadProcs = runtime.GOMAXPROCS(0)
+		if loadProcs > 4 {
+			loadProcs = 4
+			runtime.GOMAXPROCS(loadProcs)
+		}
+	}
 	cfg, err := readConfig(home)
 	english = wantEnglish(cfg.Lang)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "aise:", err)
 		os.Exit(1)
 	}
-	args := os.Args[1:]
-	if startup.Pending != nil {
-		english = wantEnglish(startup.Language)
-		os.Exit(applyNaming(home, args[1], startup.Pending, os.Stdout, os.Stderr))
-	}
 	switch {
 	case len(args) == 0:
 		hub := openHub(home, cfg)
-		_, err := tea.NewProgram(newDesk(hub), append(display(), tea.WithFilter(settled))...).Run()
+		d := &desk{hub: hub, loadProcs: loadProcs}
+		opts := append(display(), tea.WithFilter(settled))
+		if profile := colorprofile.Detect(os.Stdout, os.Environ()); profile >= colorprofile.ANSI {
+			d.screen = &terminal{File: os.Stdout}
+			if profile != colorprofile.TrueColor {
+				d.screen.palette = &palette{basic: profile == colorprofile.ANSI, colors: make(map[rgb]uint8)}
+			}
+			opts = append(opts, tea.WithOutput(d.screen), tea.WithColorProfile(profile))
+		}
+		_, err := tea.NewProgram(d, opts...).Run()
 		hub.Close()
+		if err == nil && d.screen != nil {
+			err = d.screen.err
+		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -154,17 +201,10 @@ func Main() {
 	case args[0] == "list" && len(args) == 1:
 		hub := openHub(home, cfg)
 		defer hub.Close()
-		out := bufio.NewWriter(os.Stdout)
+		out := bufio.NewWriterSize(os.Stdout, 64<<10)
 		defer out.Flush()
 		hub.load(exportSessions, true)
-		for _, s := range hub.Sessions {
-			run := ""
-			if s.Running {
-				run = "*"
-			}
-			fmt.Fprintln(out, strings.Join([]string{s.Tool, s.ID, s.Updated.Local().Format("2006-01-02 15:04"), run,
-				hub.DisplayName(s), clean(clip(s.Title, 80)), s.Cwd}, "\t"))
-		}
+		hub.list(out)
 		if note := hub.unreadNote(""); note != "" {
 			out.Flush()
 			fmt.Fprintln(os.Stderr, "aise:", note)

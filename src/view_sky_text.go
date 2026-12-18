@@ -46,8 +46,10 @@ func (d *desk) paintSky(hour float64) {
 
 // title 是天空上的大字。命名時跟著打的字變
 func (d *desk) title() string {
-	if name := oneLine(d.field.Value()); d.mode == naming && name != "" {
-		return name
+	if d.mode == naming {
+		if name := oneLine(d.field.Value()); name != "" {
+			return name
+		}
 	}
 	return d.cur.name
 }
@@ -66,30 +68,30 @@ func greeting(hour int) string {
 	return tr("晚安", "Good evening")
 }
 
+type skyGlyph struct {
+	ch   rune
+	c    rgb
+	bold bool
+	kind uint8
+}
+
 func (d *desk) paintSkyText() {
 	s := &d.sky
-	type kind uint8
 	const (
-		plain kind = iota
+		plain uint8 = iota + 1
 		tick
 		label
 	)
-	type glyph struct {
-		ch   rune
-		c    rgb
-		bold bool
-		kind kind
-	}
-	over := map[[2]int]glyph{}
-	put := func(y, x int, text string, c rgb, bold bool, k kind) int {
+	clear(s.text)
+	put := func(y, x int, text string, c rgb, bold bool, k uint8) int {
 		for _, r := range text {
 			n := width(r)
 			if n == 0 || x < 0 || x > d.w-n {
 				continue
 			}
-			over[[2]int{y, x}] = glyph{r, c, bold, k}
+			s.text[y*d.w+x] = skyGlyph{r, c, bold, k}
 			if n == 2 {
-				over[[2]int{y, x + 1}] = glyph{0, c, bold, k}
+				s.text[y*d.w+x+1] = skyGlyph{0, c, bold, k}
 			}
 			x += n
 		}
@@ -106,14 +108,17 @@ func (d *desk) paintSkyText() {
 	if stacked {
 		row = 1
 	}
-	running, waiting := 0, 0
-	for _, c := range d.convos {
-		if c.s.Running {
-			running++
+	if !d.counted {
+		d.running, d.waiting = 0, 0
+		for _, c := range d.convos {
+			if c.s.Running {
+				d.running++
+			}
+			if d.askOf(c) != "" {
+				d.waiting++
+			}
 		}
-		if d.askOf(c) != "" {
-			waiting++
-		}
+		d.counted = true
 	}
 	x := put(row, put(row, pad, hello, whiteColor, true, plain), clock, soft, false, plain)
 	y := 3
@@ -128,8 +133,8 @@ func (d *desk) paintSkyText() {
 			x = put(0, put(0, x+3, mark+" ", c, true, plain), fmt.Sprintf("%d %s", n, text), soft, false, plain)
 		}
 	}
-	count("●", aliveColor, running, tr("段還開著", "still open"))
-	count("?", askColor, waiting, tr("段在等你回", "waiting for you"))
+	count("●", aliveColor, d.running, tr("段還開著", "still open"))
+	count("?", askColor, d.waiting, tr("段在等你回", "waiting for you"))
 	bottom := s.rows - 1
 	for h := 0; h < 24; h += 3 {
 		at := int(math.RoundToEven(s.axis.at(float64(h))))
@@ -178,7 +183,7 @@ func (d *desk) paintSkyText() {
 		for x := range row {
 			a, b := s.at(x, 2*y), s.at(x, 2*y+1)
 			mid := light{(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2}
-			if g, ok := over[[2]int{y, x}]; ok {
+			if g := s.text[y*d.w+x]; g.kind != 0 {
 				dark := 1.
 				switch g.kind {
 				case label:

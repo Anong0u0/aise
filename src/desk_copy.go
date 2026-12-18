@@ -71,10 +71,29 @@ func (d *desk) pickedStrips() []strip {
 	return out
 }
 
+// 同一塊裡拖曳時只換選字底色，反向拖曳還原原本的字色與底色。
+type pickedCell struct {
+	i      int
+	fg, bg rgb
+}
+
+func (d *desk) repaintPicked(f *frame) {
+	c := d.canvas
+	for _, v := range c.covered {
+		c.cells[v.i].fg, c.cells[v.i].bg = v.fg, v.bg
+		c.painted[v.i/c.w] = true
+	}
+	d.paintBeats()
+	d.paintPicked(f)
+}
+
 func (d *desk) paintPicked(f *frame) {
+	c := d.canvas
+	c.covered = c.covered[:0]
 	if !d.picked.on {
 		return
 	}
+	bg := mix(nightColor, f.accent, .5)
 	for _, s := range d.pickedStrips() {
 		from, to := d.picked.span(s.y)
 		to = min(to, s.x+pad+s.l.cells())
@@ -85,8 +104,14 @@ func (d *desk) paintPicked(f *frame) {
 		if from < to && to < len(row) && row[to].ch == 0 {
 			to++
 		}
+		if c.direct && d.mouse.held {
+			c.painted[s.y] = true
+			for x := from; x < to; x++ {
+				c.covered = append(c.covered, pickedCell{s.y*c.w + x, row[x].fg, row[x].bg})
+			}
+		}
 		for x := from; x < to; x++ {
-			row[x].bg, row[x].fg = mix(nightColor, f.accent, .5), whiteColor
+			row[x].bg, row[x].fg = bg, whiteColor
 		}
 	}
 }
@@ -133,11 +158,15 @@ func (d *desk) copyPicked() tea.Cmd {
 		d.picked = picked{}
 		return nil
 	}
-	d.note = fmt.Sprintf(tr("已複製 %d 個字", "Copied %d characters"), utf8.RuneCountInString(text))
-	return copyText(text)
+	return d.copyText(text, fmt.Sprintf(tr("已複製 %d 個字", "Copied %d characters"), utf8.RuneCountInString(text)))
 }
 
-func copyText(text string) tea.Cmd {
+type copiedMsg struct {
+	note string
+	err  error
+}
+
+func (d *desk) copyText(text, note string) tea.Cmd {
 	var argv []string
 	switch {
 	case runtime.GOOS == "darwin":
@@ -145,12 +174,19 @@ func copyText(text string) tea.Cmd {
 	case os.Getenv("TMUX") != "":
 		argv = []string{"tmux", "load-buffer", "-w", "-"}
 	default:
-		return tea.SetClipboard(text)
+		d.note = note
+		if d.screen == nil {
+			return tea.SetClipboard(text)
+		}
+		d.screen.copyText(text)
+		return nil
 	}
+	done := &copiedMsg{note: note}
+	d.copying = done
 	return func() tea.Msg {
 		cmd := exec.Command(argv[0], argv[1:]...)
 		cmd.Stdin, cmd.Env = strings.NewReader(text), append(os.Environ(), "LC_CTYPE=UTF-8") // pbcopy 照這個認編碼
-		cmd.Run()
-		return nil
+		done.err = cmd.Run()
+		return done
 	}
 }

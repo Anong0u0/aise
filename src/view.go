@@ -17,6 +17,7 @@ type beat struct {
 func (d *desk) resize(w, h int) {
 	d.w, d.h = w, h
 	d.canvas = newCanvas(w, h)
+	d.canvas.direct = d.screen != nil
 	if d.sky.rows = 8; h < 36 || d.hub.conf.Title == "small" {
 		d.sky.rows = 3 // 矮視窗：大字換成一般字
 	}
@@ -32,15 +33,25 @@ func (d *desk) resize(w, h int) {
 	}
 	d.strips, d.picked = d.strips[:0], picked{}
 	d.mouse.spots, d.mouse.held, d.mouse.drag, d.mouse.armed, d.mouse.last = d.mouse.spots[:0], false, nil, spot{}, spot{}
-	d.heads, d.plan, d.pages, d.dirty = map[string]headline{}, nil, [4]page{}, true
+	d.heads, d.plan, d.pages, d.dirty = map[string]headline{}, nil, pageCache{}, true
+	d.matches = nil
 }
 
 const minWidth, minHeight = 40, 12
 
 func (d *desk) View() tea.View {
 	v := tea.NewView("")
-	if d.w > 0 {
-		v = tea.NewView(strings.Join(d.draw(), "\n"))
+	if d.w > 0 && (d.screen == nil || d.dirty || d.canvas.drawnAt != d.t || d.canvas.pick != d.picked) {
+		lines := d.draw()
+		d.canvas.drawnAt = d.t
+		if d.screen != nil {
+			d.screen.paint(d.canvas)
+		} else {
+			if d.canvas.content == "" {
+				d.canvas.content = strings.Join(lines, "\n")
+			}
+			v = tea.NewView(d.canvas.content)
+		}
 	}
 	v.AltScreen, v.ReportFocus = true, true
 	if !d.leaving {
@@ -72,26 +83,50 @@ func (d *desk) draw() []string {
 		h = d.sun.to
 	}
 	f := d.light(h)
-	d.paintSky(h)
-	d.sweep(f, 0, d.sky.rows)
-	for y := range d.sky.rows {
-		d.canvas.encode(y)
+	c := d.canvas
+	if c.pick != d.picked {
+		c.pick = d.picked
+		if c.direct && !d.dirty && c.drawnAt == d.t && d.t >= d.sweepUntil && !d.boxed() {
+			d.repaintPicked(f)
+			return c.lines
+		}
+		d.dirty = true
 	}
-	if d.dirty || d.moving() {
-		d.dirty = d.moving() // 動完還要再畫最後一張
+	d.paintSky(h)
+	animating := d.moving() && !d.holdingTitle()
+	from, to := d.h, 0
+	if d.dirty || animating || c.moving {
+		d.dirty, c.moving = false, animating // 動完還要再畫最後一張
 		d.beats = d.beats[:0]
 		d.paintBody(f)
-		d.sweep(f, d.sky.rows, d.h)
-		for y := d.sky.rows; y < d.h; y++ {
-			d.canvas.encode(y)
-		}
+		from, to = d.sky.rows, d.h
 	} else {
+		// 掃光只改底色。還原前一張經過的列，不必重新排版整頁。
+		if len(c.under) > 0 {
+			from, to = c.swept, c.swept+len(c.under)/c.w
+			for i, bg := range c.under {
+				c.cells[from*c.w+i].bg = bg
+			}
+		}
 		d.paintBeats()
-		for _, b := range d.beats {
-			d.canvas.encode(b.y)
+	}
+	c.under = c.under[:0]
+	d.sweep(f)
+	if len(c.under) > 0 {
+		from, to = min(from, c.swept), max(to, c.swept+len(c.under)/c.w)
+	}
+	for y := range d.sky.rows {
+		c.encode(y)
+	}
+	for y := from; y < to; y++ {
+		c.encode(y)
+	}
+	for _, b := range d.beats {
+		if b.y < from || b.y >= to {
+			c.encode(b.y)
 		}
 	}
-	return d.canvas.lines
+	return c.lines
 }
 
 const sweepSeconds = .30
@@ -102,21 +137,27 @@ func (d *desk) startSweep() {
 }
 
 // 由天空掃到底列，文字留在原位。天空的半格色塊同時用了前景和背景色。
-func (d *desk) sweep(f *frame, from, to int) {
+func (d *desk) sweep(f *frame) {
 	if d.t >= d.sweepUntil {
 		return
 	}
 	progress := 1 - (d.sweepUntil-d.t)/sweepSeconds
 	center := 1.2*progress - .1
-	for y := from; y < to; y++ {
+	for y := range d.h {
 		dist := math.Abs((float64(y)+.5)/float64(d.h)-center) / .17
 		if dist >= 1 {
 			continue
 		}
 		alpha := .05 * (1 + math.Cos(math.Pi*dist))
 		row := d.canvas.row(y)
+		if y >= d.sky.rows && len(d.canvas.under) == 0 {
+			d.canvas.swept = y
+		}
 		for x := range row {
 			c := &row[x]
+			if y >= d.sky.rows {
+				d.canvas.under = append(d.canvas.under, c.bg)
+			}
 			c.bg = mix(c.bg, f.accent, alpha)
 			if y < d.sky.rows && (c.ch == '▄' || c.ch == '▀') {
 				c.fg = mix(c.fg, f.accent, alpha)

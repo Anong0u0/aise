@@ -16,8 +16,14 @@ type page struct {
 	cropped bool // 有東西沒放進來
 }
 
+type pageCache [4]struct{ current, previous page }
+
 func (d *desk) page(i, w, rows int, lay func() ([]line, bool)) *page {
-	p := &d.pages[i]
+	pair := &d.pages[i]
+	p := &pair.current
+	if p.c != d.cur { // 捲軸還要用全文的列數，換回上一段時一起沿用
+		*p, pair.previous = pair.previous, *p
+	}
 	if p.c != d.cur || p.w != w || p.rows != rows {
 		*p = page{c: d.cur, w: w, rows: rows}
 		p.lines, p.cropped = lay()
@@ -75,8 +81,8 @@ func (d *desk) layTalk(c *convo, w, rows int, named, whole bool) (out []line, cr
 		out = append(out, line{{text: c.s.Tool, ink: inkTool, color: lookOf(c.s.Tool).ink, bold: true, tag: -1}, d.stamp(c.reply.at), {text: note, ink: inkDim}})
 		room := rows - len(out)
 		ask := d.askOf(c)
-		body := markdown(c.reply.text, n, ask, true, d.hits) // 放得下就每一條之間空一列
-		if whole || len(body) > room {
+		body := markdown(c.reply.text, n, ask, !whole, d.hits) // 放得下就每一條之間空一列
+		if !whole && len(body) > room {
 			body = markdown(c.reply.text, n, ask, false, d.hits)
 		}
 		if !whole && len(body) > room {
@@ -132,8 +138,10 @@ func (d *desk) layPast(c *convo, w, rows int, whole bool) ([]line, bool) {
 	if whole {
 		rows = math.MaxInt
 	}
-	if out, cut := d.pastLines(c, w, rows, true, whole); !cut { // 放得下就每一句之間空一列
-		return out, cut
+	if len(c.said)-1 <= rows/2+rows%2 { // 放得下就每一句之間空一列
+		if out, cut := d.pastLines(c, w, rows, true, whole); !cut {
+			return out, cut
+		}
 	}
 	return d.pastLines(c, w, rows, false, whole)
 }
@@ -141,8 +149,7 @@ func (d *desk) layPast(c *convo, w, rows int, whole bool) ([]line, bool) {
 func (d *desk) pastLines(c *convo, w, rows int, airy, whole bool) (out []line, cropped bool) {
 	width := w - 2*pad
 	n := width - 10
-	older := slices.Clone(c.said[:len(c.said)-1])
-	slices.Reverse(older)
+	older := c.said[:len(c.said)-1]
 	seen := c.said[len(c.said)-1].at
 	day := math.MinInt
 	if !seen.IsZero() {
@@ -155,7 +162,15 @@ func (d *desk) pastLines(c *convo, w, rows int, airy, whole bool) (out []line, c
 	long := false
 	var turns [][]line
 	total := 0
-	for i, s := range older {
+	for i := range older {
+		s := older[len(older)-1-i]
+		if !whole && total > rows && i < len(older)-1 {
+			if !s.at.IsZero() {
+				day = dayOf(s.at)
+			}
+			seen = s.at
+			continue // 只剩最早一句有機會放進節錄
+		}
 		var b []line
 		on := day
 		if !s.at.IsZero() {
@@ -187,7 +202,9 @@ func (d *desk) pastLines(c *convo, w, rows int, airy, whole bool) (out []line, c
 					clock.text = s.at.Format("15:04") + "  "
 				}
 			}
-			b = append(b, append(line{clock, joint, {text: "  ", ink: inkBody, mute: true}}, l...))
+			row := make(line, 0, 3+len(l))
+			row = append(row, clock, joint, run{text: "  ", ink: inkBody, mute: true})
+			b = append(b, append(row, l...))
 		}
 		if airy && i < len(older)-1 {
 			b = append(b, line{{text: "       ", ink: inkBody, mute: true}, {text: "│", ink: inkLine}})

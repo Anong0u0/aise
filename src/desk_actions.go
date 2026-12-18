@@ -314,5 +314,8 @@ func (d *desk) resume(s Session) tea.Cmd {
 // leave 把終端機交給 cmd。先關掉滑鼠回報，等路上的都收完再交，不然會變成打進對方輸入框的亂碼
 func (d *desk) leave(cmd *exec.Cmd, back func(error) tea.Msg) tea.Cmd {
 	d.leaving = true
+	if cmd.Stdout == nil {
+		cmd.Stdout = os.Stdout // 子程序要拿到終端機本身
+	}
 	return tea.Tick(80*time.Millisecond, func(time.Time) tea.Msg { return leaveMsg{cmd, back} })
 }

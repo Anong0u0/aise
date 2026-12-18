@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode/utf16"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
@@ -81,6 +82,24 @@ func display() []tea.ProgramOption {
 		tea.WithEnvironment(append(os.Environ(), "TERM=linux_no_tab")),
 		tea.WithColorProfile(colorprofile.Detect(os.Stdout, os.Environ())),
 	}
+}
+
+// writeScreen 一次送完整張畫面。os.File 每 16000 字拆成一次寫入，Windows 10 的主控台會在兩次之間重畫；
+// 要是剛好有全形字只蓋掉一半，那一列會多出一欄，下面全部錯一列
+func writeScreen(f *os.File, b []byte) error {
+	text := make([]uint16, 0, len(b))
+	for _, r := range string(b) {
+		text = utf16.AppendRune(text, r)
+	}
+	for len(text) > 0 {
+		var n uint32
+		if windows.WriteConsole(windows.Handle(f.Fd()), &text[0], uint32(len(text)), &n, nil) != nil {
+			_, err := f.Write(b) // 不是主控台
+			return err
+		}
+		text = text[n:]
+	}
+	return nil
 }
 
 func systemLang() string {

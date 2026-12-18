@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,17 +18,18 @@ import (
 // 桌面：清單、對話、你說過的話三欄並排，全部照同一道天光。換一段，太陽就走到你當時說話的時刻。
 
 type convo struct {
-	s     Session
-	name  string // 自訂名，沒有就用標題
-	named bool
-	title string
-	proj  string
-	said  []said
-	reply reply
-	known bool // 回覆讀過了
-	when  time.Time
-	rank  int // 搜尋對在哪
-	spans []*block
+	labels listLabels
+	s      Session
+	name   string // 自訂名，沒有就用標題
+	named  bool
+	title  string
+	proj   string
+	said   []said
+	reply  reply
+	known  bool // 回覆讀過了
+	when   time.Time
+	rank   int // 搜尋對在哪
+	spans  []*block
 }
 
 // tier 是搜尋同層內的優先順序：有命名、手動未命名、自動化未命名
@@ -88,29 +90,36 @@ func (s sun) at(t float64) (hour, speed float64) {
 }
 
 type desk struct {
-	hub   *Hub
-	talks *talks
-	now   time.Time
-	today int
+	loadProcs int
+	hub       *Hub
+	talks     *talks
+	now       time.Time
+	today     int
 
-	only       string // 只看哪一家；空的是全部
-	unnamed    bool
-	auto       bool
-	byProj     bool
-	findScope  loadScope // 搜尋中臨時切到的範圍，不寫進 view.json
-	findScoped bool
-	query      string
-	terms      []searchTerm
-	hits       [][]rune         // 搜尋的字，畫面上反白
-	matches    map[*convo]match // 搜尋對上哪一句，要畫的時候才找
-	origin     string           // 開始找之前停在哪一段，清掉搜尋就回去
-	convos     []*convo         // 依你最後說話的時間，新的在前
-	listed     loadScope        // convos 是照哪個範圍列的
-	found      []*convo         // 符合搜尋的；沒在找就是全部
-	groups     []*group
-	folds      map[string]bool // 收起來的組，看 foldKey
-	cur, was   *convo
-	pending    []*convo // 還沒讀回覆的
+	only             string // 只看哪一家；空的是全部
+	unnamed          bool
+	auto             bool
+	byProj           bool
+	findScope        loadScope // 搜尋中臨時切到的範圍，不寫進 view.json
+	findScoped       bool
+	query            string
+	terms            []searchTerm
+	hits             [][]rune         // 搜尋的字，畫面上反白
+	matches          map[*convo]match // 搜尋對上哪一句，要畫的時候才找
+	origin           string           // 開始找之前停在哪一段，清掉搜尋就回去
+	convos           []*convo         // 依你最後說話的時間，新的在前
+	listed           loadScope        // convos 是照哪個範圍列的
+	found            []*convo         // 符合搜尋的；沒在找就是全部
+	groups           []*group
+	ordered, ranked  []*convo
+	layout           []entry
+	layoutKey        listLayout
+	visible          []listedRow
+	folds            map[string]bool // 收起來的組，看 foldKey
+	cur, was         *convo
+	pending          []*convo // nil 表示回覆都收齊了，空切片則在等最後一批
+	running, waiting int
+	counted          bool
 
 	generation                   uint64 // 換過清單後，前一批回覆不再寫入快取
 	lastReload, lastAsk          time.Time
@@ -137,6 +146,7 @@ type desk struct {
 	askYes     bool    // 確認小視窗焦點在左邊確認鈕；false 是預設在取消
 	note       string  // 最底下那列的訊息，按任何鍵就消失
 	told       string  // 底列說過哪些對話讀不到，同一個原因不重複說
+	copying    *copiedMsg
 	deleting   map[string]bool
 	asking     map[string]bool // 正在背景問的工具
 	quitting   bool
@@ -144,6 +154,7 @@ type desk struct {
 
 	w, h   int
 	canvas *canvas
+	screen *terminal
 	sky    sky
 	heads  map[string]headline
 	plan   *chart
@@ -153,8 +164,8 @@ type desk struct {
 	mouse  mouse
 	strips []strip // 畫面上每一列字，選字複製用
 	picked picked
-	pages  [4]page // 排好的文字：兩欄的節錄和全文
-	dirty  bool    // 天空以外要重畫
+	pages  pageCache // 排好的文字：兩欄的節錄和全文
+	dirty  bool      // 天空以外要重畫
 	beats  []beat
 
 	// 動畫時鐘：只在有動畫時走，所以停一陣子再回來不會跳
@@ -166,17 +177,26 @@ type desk struct {
 	trail                map[*convo]float64
 	last                 time.Time
 	ticking, blurred     bool
+	blurredAt            time.Time
+	tickSlow             bool
+	tickID               uint64
 	touched              time.Time // 最後一次互動
 }
 
 func newDesk(hub *Hub) *desk {
+	d := &desk{hub: hub}
+	d.loadInitial()
+	return d
+}
+
+func (d *desk) loadInitial() {
 	sow()
-	hub.askRule = compileAskRules(hub.conf.Ask)
-	d := &desk{hub: hub, talks: newTalks(hub.dirs), dir: 1, turnedAt: -9, atNow: true, trail: map[*convo]float64{}, asking: map[string]bool{}, touched: time.Now()}
+	d.hub.askRule = compileAskRules(d.hub.conf.Ask)
+	d.talks, d.dir, d.turnedAt, d.atNow = newTalks(d.hub.dirs), 1, -9, true
+	d.trail, d.asking, d.touched = map[*convo]float64{}, map[string]bool{}, time.Now()
 	d.recall()
 	d.reload(d.scope(), "")
 	d.sun = sun{from: .05, to: hourOf(d.skyTime()), pull: 4.6} // 打開時太陽從午夜走到那一刻
-	return d
 }
 
 func (d *desk) switches() map[string]*bool {
@@ -257,7 +277,8 @@ func (d *desk) bucket(day int) string {
 }
 
 func (d *desk) setNow(t time.Time) {
-	d.now, d.dirty = t, true
+	d.now = t
+	d.refreshStatus()
 	if day := dayOf(t); day != d.today {
 		d.today = day
 		d.regroup()
@@ -288,15 +309,32 @@ func (d *desk) scope() loadScope {
 	return d.listScope()
 }
 
+// 讀取及搜尋可併行。平常只有一個畫面迴圈，少喚醒其他執行緒。
+func (d *desk) useWorkers(busy bool) {
+	if d.loadProcs <= 2 {
+		return
+	}
+	n := 2
+	if busy {
+		n = d.loadProcs
+	}
+	if runtime.GOMAXPROCS(0) != n {
+		runtime.GOMAXPROCS(n)
+	}
+}
+
 // reload 重讀每家的紀錄；keep 是重讀後要停在哪一段，空的就留在原本那段
 func (d *desk) reload(scope loadScope, keep string) {
+	if scope != namedSessions {
+		d.useWorkers(true)
+	}
 	var wg sync.WaitGroup
 	if d.hub.index == nil {
 		wg.Go(func() { d.hub.index = openReplyIndex(d.hub.home) })
 	}
 	wg.Go(d.talks.refresh)
 	d.hub.load(scope, true)
-	if d.mode.paged() && d.mode != atHelp {
+	if d.mode.paged() && d.mode != atHelp && len(d.hub.ignored) != 0 && scope < browseSessions {
 		d.hub.load(browseSessions, false) // 設定裡要列出忽略的，可能是平常不列的
 	}
 	wg.Wait()
@@ -307,6 +345,7 @@ func (d *desk) reload(scope loadScope, keep string) {
 
 // expand 切換要列出哪些；範圍變大才需要多讀
 func (d *desk) expand() {
+	d.useWorkers(true)
 	if scope := d.scope(); scope > d.hub.scope {
 		d.hub.load(scope, false)
 	}
@@ -315,9 +354,10 @@ func (d *desk) expand() {
 
 func (d *desk) gather(keep string) {
 	d.generation++
+	d.ranked, d.layout = nil, nil
 	d.listed = d.scope()
 	d.talks.prepare(d.hub.Sessions)
-	old, at := map[string]*convo{}, 0
+	old, at := make(map[string]*convo, len(d.convos)), 0
 	for _, c := range d.convos {
 		old[c.s.Key()] = c
 	}
@@ -327,27 +367,41 @@ func (d *desk) gather(keep string) {
 			keep = d.cur.s.Key()
 		}
 	}
-	d.convos = nil
+	d.convos = make([]*convo, 0, len(d.hub.Sessions))
 	for _, s := range d.hub.Sessions {
 		name := d.hub.DisplayName(s)
 		if name == "" && (d.listed == namedSessions || s.Auto && d.listed != browseSessions) || d.only != "" && s.Tool != d.only {
 			continue
 		}
-		c := &convo{s: s, name: cmp.Or(oneLine(name), oneLine(clip(s.Title, 200)), tr("沒有名稱", "Untitled")), named: name != "", title: oneLine(clip(s.Title, 200)), proj: tr("未指定目錄", "No folder"), said: d.talks.said(s), when: s.Updated.Local()}
-		if s.Cwd != "" {
-			c.proj = oneLine(filepath.Base(s.Cwd))
+		// reread 還要用舊的選取項目還原閱讀位置。其他同一段的物件可重用，清掉舊的排版和搜尋結果。
+		prev := old[s.Key()]
+		c := prev
+		if c == nil || c == d.cur {
+			c = &convo{}
 		}
+		if prev != nil {
+			*c = convo{s: prev.s, title: prev.title, proj: prev.proj, reply: prev.reply}
+		}
+		if c.s.Title != s.Title {
+			c.title = oneLine(clip(s.Title, 200))
+		}
+		if c.s.Cwd != s.Cwd || s.Cwd == "" || c.proj == "" {
+			c.proj = tr("未指定目錄", "No folder")
+			if s.Cwd != "" {
+				c.proj = oneLine(filepath.Base(s.Cwd))
+			}
+		}
+		c.s, c.name, c.named = s, cmp.Or(oneLine(name), c.title, tr("沒有名稱", "Untitled")), name != ""
+		c.said, c.when = d.talks.said(s), s.Updated.Local()
 		if n := len(c.said); n > 0 && !c.said[n-1].at.IsZero() {
 			c.when = c.said[n-1].at
 		}
 		if s.Talk != nil {
 			c.answer(s.Talk.reply)
-		} else if o := old[s.Key()]; o != nil { // 重讀到新的之前先用舊的，畫面才不會閃
-			c.reply = o.reply
 		}
 		d.convos = append(d.convos, c)
 	}
-	// 沒變的當場確認，不必交給後續批次再重新排版。
+	// 重讀到新的之前先用舊的。沒變的當場確認，不必交給後續批次再重新排版。
 	if len(d.talks.replies) > 0 {
 		parallel(len(d.convos), func(i int) {
 			c := d.convos[i]
@@ -372,9 +426,12 @@ func (d *desk) gather(keep string) {
 	}
 	if d.cur == nil && len(d.convos) > 0 {
 		d.cur = d.convos[min(max(0, at), len(d.convos)-1)]
-		for _, c := range d.convos {
-			if c.s.Key() == d.origin && !d.searching() {
-				d.cur = c
+		if d.origin != "" && !d.searching() {
+			for _, c := range d.convos {
+				if c.s.Key() == d.origin {
+					d.cur = c
+					break
+				}
 			}
 		}
 	}
@@ -500,11 +557,20 @@ func (d *desk) answers(cs []*convo, stored []storedReply) {
 		d.talks.replies[c.s.Key()] = stored[i]
 		c.answer(stored[i].reply)
 	}
+	d.refreshStatus()
 	// 最後一批讀完就存，不把磁碟寫入留到終端機已經關閉之後。
-	if len(d.pending) == 0 && d.hub.index != nil {
-		d.hub.index.save()
+	if len(d.pending) == 0 {
+		d.pending = nil
+		if d.hub.index != nil {
+			d.hub.index.save()
+		}
 	}
-	d.plan, d.pages, d.dirty = nil, [4]page{}, true
+}
+
+// 回覆、日期和等待天數都會改變問號。頂欄合計和各處標記一起更新。
+func (d *desk) refreshStatus() {
+	d.plan, d.pages, d.counted, d.dirty = nil, pageCache{}, false, true
+	clear(d.visible)
 }
 
 // askOf 是這段是不是還在等你回；超過設定的天數就不算
@@ -529,7 +595,9 @@ func (d *desk) peeking() bool {
 	return talk > 0 && d.tops[onTalk].peek || past > 0 && d.tops[onPast].peek
 }
 
-func (c *convo) answer(r reply) { c.reply, c.known, c.spans = r, true, nil }
+func (c *convo) answer(r reply) {
+	c.reply, c.known, c.spans = r, true, nil
+}
 
 // 搜尋對上的地方，越前面越可能是你要找的那段
 const (
@@ -546,6 +614,10 @@ func hitNames() []string {
 
 // search 找名稱、你說過的、它回的；每個詞都要有。對上的地方分組，組內新的在前
 func (d *desk) search(query string) {
+	d.searchIn(query, d.convos)
+}
+
+func (d *desk) searchIn(query string, candidates []*convo) {
 	if !d.searching() && strings.TrimSpace(query) != "" && d.cur != nil {
 		d.origin = d.cur.s.Key()
 	}
@@ -560,21 +632,15 @@ func (d *desk) search(query string) {
 	for _, t := range d.terms {
 		d.hits = append(d.hits, []rune(t.text))
 	}
-	if d.found = d.convos; d.searching() {
-		d.found = nil
-		for _, c := range d.convos {
-			if c.rank = c.hit(d.terms); c.rank < noHit {
-				d.found = append(d.found, c)
-			}
-		}
-		slices.SortStableFunc(d.found, func(a, b *convo) int {
-			return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.tier(), b.tier()))
-		})
+	if d.searching() {
+		d.rank(candidates)
+		d.rankResults()
 	} else {
+		d.found = d.convos
 		d.chartFound, d.origin = false, ""
 	}
 	d.view = chartView{top: d.view.top}
-	d.pages, d.tops = [4]page{}, [3]offset{}
+	d.pages, d.tops = pageCache{}, [3]offset{}
 	d.regroup()
 	if len(d.found) == 0 {
 		if !d.charting() {
@@ -582,6 +648,44 @@ func (d *desk) search(query string) {
 		}
 	} else if !slices.Contains(d.found, d.cur) {
 		d.choose(d.order()[0])
+	}
+}
+
+// 先依命中欄位和三種優先順序算起點，填入時保留原本的時間順序。
+func (d *desk) rankResults() {
+	var offsets [noHit * 3]int
+	for _, c := range d.convos {
+		if c.rank < noHit {
+			offsets[3*c.rank+c.tier()]++
+		}
+	}
+	n := 0
+	for i, k := range offsets {
+		offsets[i], n = n, n+k
+	}
+	d.ranked = slices.Grow(d.ranked[:0], n)[:n]
+	for _, c := range d.convos {
+		if c.rank < noHit {
+			idx := 3*c.rank + c.tier()
+			d.ranked[offsets[idx]] = c
+			offsets[idx]++
+		}
+	}
+	d.found = d.ranked
+}
+
+func (d *desk) updateHits(batch []*convo) {
+	for _, c := range batch {
+		delete(d.matches, c)
+	}
+	if !d.rank(batch) {
+		return
+	}
+	d.rankResults()
+	d.regroup()
+	if len(d.found) > 0 && !slices.Contains(d.found, d.cur) {
+		d.view = chartView{top: d.view.top}
+		d.choose(d.found[0])
 	}
 }
 
@@ -622,6 +726,9 @@ func (d *desk) matched(c *convo) match {
 	best, most := match{}, 0
 	terms := d.unseen(c)
 	try := func(tag int, text string) {
+		if most == len(terms) {
+			return
+		}
 		n := 0
 		for i := range terms {
 			if terms[i].contains(text) {
@@ -641,10 +748,15 @@ func (d *desk) matched(c *convo) match {
 	for i := len(c.said) - 1; i >= 0; i-- {
 		try(i+1, c.said[i].text)
 	}
-	try(0, oneLine(c.s.First))
-	try(0, oneLine(c.s.Title))
-	for l := range strings.SplitSeq(c.reply.text, "\n") {
-		try(-1, l)
+	if most < len(terms) {
+		try(0, oneLine(c.s.First))
+		try(0, oneLine(c.s.Title))
+		for l := range strings.SplitSeq(c.reply.text, "\n") {
+			if most == len(terms) {
+				break
+			}
+			try(-1, l)
+		}
 	}
 	try(0, c.s.ID)
 	if d.matches == nil {
@@ -655,31 +767,44 @@ func (d *desk) matched(c *convo) match {
 }
 
 func (d *desk) regroup() {
-	at := map[string]int{}
 	d.groups, d.plan, d.dirty = nil, nil, true
+	d.ordered = d.found
+	d.layoutKey = listLayout{}
+	if d.searching() {
+		names := hitNames()
+		for rest := d.found; len(rest) > 0; {
+			n := 1
+			for n < len(rest) && rest[n].rank == rest[0].rank {
+				n++
+			}
+			d.groups = append(d.groups, &group{name: names[rest[0].rank], convos: rest[:n:n]})
+			rest = rest[n:]
+		}
+		return
+	}
+	at := map[string]int{}
+	var name string
+	lastDay := 0
 	for _, c := range d.found {
-		name := d.bucket(dayOf(c.when))
-		if d.searching() {
-			name = hitNames()[c.rank]
-		} else if d.byProj {
+		if d.byProj {
 			name = c.proj
+		} else if day := dayOf(c.when); day != lastDay || name == "" {
+			name, lastDay = d.bucket(day), day
 		}
 		i, ok := at[name]
 		if !ok {
 			i = len(d.groups)
-			at[name], d.groups = i, append(d.groups, &group{name: name, folded: !d.searching() && d.folds[d.foldKey(name)]})
+			at[name], d.groups = i, append(d.groups, &group{name: name, folded: d.folds[d.foldKey(name)]})
 		}
 		d.groups[i].convos = append(d.groups[i].convos, c)
 	}
+	d.ordered = make([]*convo, 0, len(d.found))
+	for _, g := range d.groups {
+		d.ordered = append(d.ordered, g.convos...)
+	}
 }
 
-func (d *desk) order() []*convo {
-	var out []*convo
-	for _, g := range d.groups {
-		out = append(out, g.convos...)
-	}
-	return out
-}
+func (d *desk) order() []*convo { return d.ordered }
 
 // foldKey 分開記兩種排法：同名的專案和日期不會一起收
 func (d *desk) foldKey(name string) string {
@@ -695,6 +820,7 @@ func (d *desk) fold(name string) {
 		return
 	}
 	g := d.groups[i]
+	d.layout = nil
 	if g.folded = !g.folded; g.folded {
 		d.folds[d.foldKey(name)] = true
 	} else {
@@ -717,7 +843,10 @@ func (d *desk) foldedHere() *group {
 
 // steps 是 ↑↓ 會停的地方，收起來的組只停一次
 func (d *desk) steps() []*convo {
-	var out []*convo
+	if !slices.ContainsFunc(d.groups, func(g *group) bool { return g.folded }) {
+		return d.order()
+	}
+	out := make([]*convo, 0, len(d.found))
 	for _, g := range d.groups {
 		switch {
 		case !g.folded:
@@ -753,7 +882,16 @@ func (d *desk) choose(c *convo) {
 		}
 	}
 	d.trail[d.cur] = d.t
-	d.was, d.cur, d.movedAt, d.tops = d.cur, c, d.t, [3]offset{}
+	// 按住方向鍵時內容即時跟著走，天空等選定才轉場，避免日夜來回閃動。
+	if d.was != nil && d.t-d.movedAt < .24 {
+		d.movedAt = d.t + .17
+		if !d.skyNow() {
+			d.sun.from, d.sun.v = d.movedAt, 0
+		}
+	} else {
+		d.was, d.movedAt = d.cur, d.t
+	}
+	d.cur, d.tops = c, [3]offset{}
 }
 
 // turn 換到另一個畫面，從上往下重新亮起來
@@ -791,5 +929,5 @@ func (d *desk) focusOn(c column) {
 }
 
 func (d *desk) relay() {
-	d.pages, d.matches, d.dirty = [4]page{}, nil, true
+	d.pages, d.matches, d.dirty = pageCache{}, nil, true
 }

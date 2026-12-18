@@ -72,8 +72,20 @@ func (k keymap) set(a action, key string) (keymap, *action) {
 }
 
 func keyName(key string) string {
-	if name, ok := map[string]string{"tab": "Tab", "space": tr("空白", "Space"), "backspace": "Backspace", "delete": "Delete", "insert": "Insert"}[key]; ok {
-		return name
+	if len(key) <= 1 {
+		return key
+	}
+	switch key {
+	case "tab":
+		return "Tab"
+	case "space":
+		return tr("空白", "Space")
+	case "backspace":
+		return "Backspace"
+	case "delete":
+		return "Delete"
+	case "insert":
+		return "Insert"
 	}
 	mods := ""
 	for _, m := range [][2]string{{"ctrl+", "Ctrl+"}, {"alt+", "Alt+"}, {"shift+", "Shift+"}} {
@@ -95,6 +107,9 @@ func keyName(key string) string {
 
 // label 是預設鍵 key 現在要寫成什麼；兩個鍵用空白隔開。不能改的照寫
 func (d *desk) label(key string) string {
+	if len(key) == 1 && len(d.hub.conf.Keys) == 0 {
+		return key
+	}
 	words := strings.Fields(key)
 	for i, w := range words {
 		at := slices.IndexFunc(actions, func(a action) bool { return a.key == w || keyName(a.key) == w })
@@ -133,7 +148,8 @@ const (
 )
 
 func (d *desk) openSettings() {
-	if d.hub.scope < browseSessions {
+	if d.hub.scope < browseSessions && len(d.hub.ignored) != 0 {
+		d.useWorkers(true)
 		d.hub.load(browseSessions, false)
 	}
 	d.turn(atSettings)
@@ -263,7 +279,7 @@ func (d *desk) settings() []settingGroup {
 					conf.Ask.Days = &v
 				}
 				d.save("ask", conf.Ask)
-				d.plan, d.pages, d.dirty = nil, [4]page{}, true
+				d.refreshStatus()
 				return nil
 			},
 		},

@@ -69,13 +69,24 @@ func (d *desk) lit(s spot) bool {
 	return m.over && s.holds(m.x, m.y)
 }
 
+type firstSizeMsg tea.WindowSizeMsg
+
 // settled 濾掉還在同一塊上的滑鼠移動，移動時才不會每一格都重畫
 func settled(m tea.Model, msg tea.Msg) tea.Msg {
+	// 首次尺寸已在 Bubble Tea 啟動時套用過，直接交給清單，避免畫完又清屏。
+	if size, ok := msg.(tea.WindowSizeMsg); ok {
+		d := m.(*desk)
+		if d.screen != nil && d.w == 0 {
+			return firstSizeMsg(size)
+		}
+	}
 	if move, ok := msg.(tea.MouseMotionMsg); ok {
 		d := m.(*desk)
 		before := d.under()
 		d.mouse.x, d.mouse.y, d.mouse.over = move.X, move.Y, true
-		if !d.mouse.held && d.under() == before {
+		if d.under() != before {
+			d.dirty = true
+		} else if !d.mouse.held {
 			return nil
 		}
 	}
@@ -91,7 +102,7 @@ func (d *desk) pressed(at tea.Mouse) tea.Cmd {
 	if !m.held || d.quitting || d.leaving {
 		return nil
 	}
-	d.note, d.dirty = "", true
+	d.note, d.copying, d.dirty = "", nil, true
 	d.grab(at)
 	if i < 0 {
 		if d.boxed() { // 點在小視窗外面就是取消

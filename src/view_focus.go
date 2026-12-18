@@ -82,18 +82,27 @@ func (d *desk) paintFocus(f *frame) {
 		const peak, dimOther, barK = .18 * .82, .08, .70
 		for i, col := range cols {
 			on := column(i) == d.focus
-			w := float64(max(1, col[1]-col[0]))
+			if on && len(d.canvas.soft) != col[1]-col[0] {
+				d.canvas.soft = make([]float64, col[1]-col[0])
+				for x := range d.canvas.soft {
+					u := (float64(x) + .5) / cw
+					d.canvas.soft[x] = .74 + .26*math.Sin(math.Pi*u)
+				}
+			}
 			for y := top; y < bot; y++ {
 				row, n := d.canvas.row(y), float64(y-top)
 				vy := math.Exp(-n / 22)
-				for x := col[0]; x < col[1] && x < d.w; x++ {
+				var prev, dim rgb
+				for x := col[0]; x < col[1]; x++ {
 					p := &row[x]
 					if on {
-						u := (float64(x-col[0]) + .5) / w
-						p.bg = mix(p.bg, f.accent, peak*vy*(.74+.26*math.Sin(math.Pi*u)))
-					} else {
-						p.bg = mix(p.bg, nightColor, dimOther)
+						p.bg = mix(p.bg, f.accent, peak*vy*d.canvas.soft[x-col[0]])
+						continue
 					}
+					if x == col[0] || p.bg != prev {
+						prev, dim = p.bg, mix(p.bg, nightColor, dimOther)
+					}
+					p.bg = dim
 				}
 			}
 		}

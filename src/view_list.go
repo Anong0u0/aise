@@ -3,6 +3,8 @@ package src
 import (
 	"fmt"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -41,6 +43,37 @@ func (d *desk) listTop() int { return d.sky.rows + findRows + 3 }
 
 func isWindowed(e entry) bool { return e.windowed }
 
+type listLayout struct {
+	rows, width int
+	around      string
+	current     *convo
+}
+
+type listedRow struct {
+	entry
+	line
+}
+
+func (d *desk) listEntries() []entry {
+	width, _, _ := d.widths()
+	key := listLayout{rows: d.listRows(), width: width}
+	if d.byProj && !d.searching() && len(d.found)+len(d.groups) > key.rows {
+		if d.list.loose {
+			key.around = d.list.around
+		} else {
+			key.current = d.cur
+		}
+	}
+	if d.layout == nil || key != d.layoutKey {
+		if d.layout == nil || key.width != d.layoutKey.width || key.rows != d.layoutKey.rows {
+			clear(d.visible)
+			d.visible = slices.Grow(d.visible[:0], key.rows)[:key.rows]
+		}
+		d.layout, d.layoutKey = d.entries(), key
+	}
+	return d.layout
+}
+
 // entries 排出清單。依專案時大專案只開一個窗口，游標走到哪就捲到哪，其他專案才看得到。
 // 要不要空列照全部展開來算，所以捲動、收起一組的時候排法不會變
 func (d *desk) entries() []entry {
@@ -58,11 +91,14 @@ func (d *desk) entries() []entry {
 		return sum
 	}
 	window := func(folds bool) int { // 依專案時一組最多列幾段
-		most := all
-		for d.byProj && most > max(5, rows/3) && need(1, most, folds) > rows {
-			most--
+		least := max(5, rows/3)
+		if !d.byProj || all <= least || need(1, all, folds) <= rows {
+			return all
 		}
-		return most
+		if need(1, least, folds) > rows {
+			return least
+		}
+		return sort.Search(all, func(i int) bool { return need(1, i+1, folds) > rows })
 	}
 	size, gaps := 1, false // 每段空一列、每組空一列、都不空，放得下哪種就用哪種
 	if need(2, all, false) <= rows {
@@ -79,12 +115,12 @@ func (d *desk) entries() []entry {
 			around = d.found[i]
 		}
 	}
-	var out []entry
+	out := make([]entry, 0, need(size, most, true)+len(d.groups))
 	for i, g := range d.groups {
 		if i > 0 && gaps {
 			out = append(out, entry{})
 		}
-		head, shown := entry{group: g, count: fmt.Sprint(len(g.convos))}, g.convos
+		head, shown := entry{group: g, count: strconv.Itoa(len(g.convos))}, g.convos
 		if g.folded {
 			shown = nil
 		} else if head.windowed = len(shown) > most; head.windowed {
@@ -106,19 +142,44 @@ func (d *desk) entries() []entry {
 
 // results 排出搜尋結果：那一列看不出為什麼找到的，下面多一行寫對上的那句
 func (d *desk) results() []entry {
-	var out []entry
+	out := slices.Grow(d.layout[:0], 2*(len(d.found)+len(d.groups)))
+	name, proj := d.entryRoom()
 	for i, g := range d.groups {
 		if i > 0 {
 			out = append(out, entry{})
 		}
-		out = append(out, entry{group: g, count: fmt.Sprint(len(g.convos))})
+		out = append(out, entry{group: g, count: strconv.Itoa(len(g.convos))})
 		for _, c := range g.convos {
-			if out = append(out, entry{c: c}); len(d.unseen(c)) > 0 {
+			if out = append(out, entry{c: c}); d.needsQuote(c, name, proj) {
 				out = append(out, entry{c: c, quote: true})
 			}
 		}
 	}
 	return out
+}
+
+// 搜尋時每按一個字都要看哪些段落需要第二列。欄寬相同就沿用截好的文字。
+type listLabels struct {
+	name, proj   int
+	title, place string
+}
+
+func (c *convo) clipped(name, proj int) (string, string) {
+	name -= cells(autoPrefix(c, name))
+	if c.labels.name != name || c.labels.proj != proj {
+		c.labels = listLabels{name, proj, trim(c.name, name), trim(c.proj, proj)}
+	}
+	return c.labels.title, c.labels.place
+}
+
+func (d *desk) needsQuote(c *convo, name, proj int) bool {
+	title, place := c.clipped(name, proj)
+	for i := range d.terms {
+		if t := &d.terms[i]; !t.contains(title) && !t.contains(place) {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *desk) entryRoom() (name, proj int) {
@@ -144,11 +205,10 @@ func autoPrefix(c *convo, room int) string {
 
 // unseen 是搜尋的詞裡，清單那一列看不到的
 func (d *desk) unseen(c *convo) []searchTerm {
-	name, proj := d.entryRoom()
-	name -= cells(autoPrefix(c, name))
+	title, place := c.clipped(d.entryRoom())
 	var out []searchTerm
 	for i := range d.terms {
-		if t := &d.terms[i]; !t.contains(trim(c.name, name)) && !t.contains(trim(c.proj, proj)) {
+		if t := &d.terms[i]; !t.contains(title) && !t.contains(place) {
 			out = append(out, *t)
 		}
 	}
@@ -168,6 +228,9 @@ func (d *desk) quoteLine(c *convo) line {
 
 // near 取 n 格，讓第一個對上的字看得到，前面留一點上下文
 func near(text string, hits [][]rune, n int) string {
+	if cells(text) <= n {
+		return text
+	}
 	rs := []rune(text)
 	first := len(rs)
 	for _, h := range hits {
@@ -177,14 +240,19 @@ func near(text string, hits [][]rune, n int) string {
 			}
 		}
 	}
-	if first == len(rs) || cells(text) <= n {
+	if first == len(rs) {
 		return trim(text, n)
 	}
 	from := first
 	for used := 0; from > 0 && used+width(rs[from-1]) <= n/4; from-- {
 		used += width(rs[from-1])
 	}
-	for from > 0 && cells(string(rs[from-1:])) < n { // 後面不夠長就多留前面
+	used := 0
+	for i := from; i < len(rs) && used < n; i++ {
+		used += width(rs[i])
+	}
+	for from > 0 && used+width(rs[from-1]) < n { // 後面不夠長就多留前面
+		used += width(rs[from-1])
 		from--
 	}
 	if from == 0 {
@@ -225,7 +293,9 @@ func (d *desk) entryLine(f *frame, e entry) line {
 	if b := d.today - day; b <= 0 || b == 1 && !d.byProj && !d.searching() {
 		at = c.when.Format("15:04")
 	}
-	l := line{mark(c.s.Running, "●", inkAlive), mark(d.askOf(c) != "", "?", inkAsk), {text: " ", mute: true}, {text: lookOf(c.s.Tool).letter, ink: inkTool, color: lookOf(c.s.Tool).ink, bold: true, mute: true}, {text: " ", mute: true}}
+	look := lookOf(c.s.Tool)
+	l := make(line, 0, 9)
+	l = append(l, mark(c.s.Running, "●", inkAlive), mark(d.askOf(c) != "", "?", inkAsk), run{text: " ", mute: true}, run{text: look.letter, ink: inkTool, color: look.ink, bold: true, mute: true}, run{text: " ", mute: true})
 	if tag := autoPrefix(c, name); tag != "" {
 		l = append(l, run{text: tag, ink: inkFaint, mute: true})
 		name -= cells(tag)
@@ -279,7 +349,7 @@ func (d *desk) paintList(f *frame) {
 	d.paintHead(f, findRows, 0, f.list, .8, append(head, run{text: strings.Repeat("─", max(0, w-head.cells()-7)), ink: inkRule}, run{text: tr("   最後", "   last"), ink: inkFaint}), false)
 	d.paintFind(f)
 
-	all, rows, base := d.entries(), d.listRows(), d.listTop()
+	all, rows, base := d.listEntries(), d.listRows(), d.listTop()
 	folded := d.foldedHere()
 	here := func(e entry) bool {
 		return e.c != nil && e.c == d.cur || e.group != nil && e.group == folded
@@ -289,15 +359,20 @@ func (d *desk) paintList(f *frame) {
 	}
 	top := max(0, min(d.list.top, len(all)-rows))
 	d.list.top = top
-	es := slices.Clone(all[top:min(len(all), top+rows)])
+	es := all[top:min(len(all), top+rows)]
 	for i := top; top > 0 && es[0].group == nil; i-- { // 組名捲掉時釘在第一列
 		if all[i].group != nil {
+			es = slices.Clone(es)
 			if es[0] = all[i]; len(es) > 1 && es[1].quote {
 				es[1] = entry{}
 			}
 		}
 	}
-	nothing, deferFade := d.nothing(f.list-2*pad), d.focusActive(f)
+	var nothing []line
+	if len(all) == 0 {
+		nothing = d.nothing(f.list - 2*pad)
+	}
+	deferFade := d.focusActive(f)
 	for y := range rows {
 		var e entry
 		var l line
@@ -306,7 +381,11 @@ func (d *desk) paintList(f *frame) {
 			l = nothing[y]
 		case y < len(es):
 			e = es[y]
-			l = d.entryLine(f, e)
+			saved := &d.visible[y]
+			if saved.entry != e {
+				*saved = listedRow{e, d.entryLine(f, e)}
+			}
+			l = saved.line
 		}
 		on := here(e)
 		bg, glow := f.shade(y+3+findRows, .8), 0.
@@ -341,7 +420,7 @@ func (d *desk) paintList(f *frame) {
 			}
 		}
 		arrive := 1.
-		if d.t < 1.2 {
+		if d.t < .48 {
 			arrive = d.arrive(y)
 		}
 		alpha := arrive

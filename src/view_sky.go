@@ -67,9 +67,9 @@ type light [3]float64
 func (c rgb) light() light { return light{float64(c.r), float64(c.g), float64(c.b)} }
 
 func (p *light) blend(c light, k float64) {
-	for i := range p {
-		p[i] += (c[i] - p[i]) * k
-	}
+	p[0] += (c[0] - p[0]) * k
+	p[1] += (c[1] - p[1]) * k
+	p[2] += (c[2] - p[2]) * k
 }
 
 // 去掉最低一位：肉眼看不出，天空緩緩變化時卻能少送很多格
@@ -186,8 +186,18 @@ type sky struct {
 	t       float64
 	px      []light // w × rows*2
 	specks  []speck // w × rows
+	text    []skyGlyph
+	marks   []skyMark
+	edges   []pixel
 	clouds  []float64
 	cloudAt int
+	hue     []light // 每一欄的天色，只看時間軸
+	base    []light // 同一幀的按鍵和滾輪只重畫標題與細點
+}
+
+type skyMark struct {
+	x, y int
+	k    float64
 }
 
 type speck struct {
@@ -207,15 +217,28 @@ func (s *sky) orb() (x, y, power float64, sun bool) {
 
 func (s *sky) paint(w, rows int, ax axis, hour, t float64) {
 	n := rows * 2
-	if len(s.px) != w*n {
+	resized := s.w != w || len(s.px) != w*n
+	stable := !resized && s.axis == ax && s.hour == hour
+	if resized {
 		s.px, s.specks = make([]light, w*n), make([]speck, w*rows)
+		s.text = make([]skyGlyph, w*rows)
+		s.base = nil
+		s.hue = make([]light, w)
 		s.clouds, s.cloudAt = make([]float64, (w+1)/2*n), math.MinInt
+	} else if stable && s.t == t && len(s.base) > 0 {
+		copy(s.px, s.base)
+		s.stars()
+		return
+	}
+	if resized || s.axis != ax {
+		for x := range w {
+			s.hue[x] = tint(skyStops, (float64(x)+.5-ax.x0)/ax.width*24).light()
+		}
 	}
 	s.w, s.rows, s.axis, s.hour, s.t = w, rows, ax, hour, t
-	clear(s.specks)
 	sx, sy, power, sun := s.orb()
 
-	// 兩層雲隨風往右，橫向兩格算一次。飄得慢，一秒算 10 次就夠
+	// 兩層雲隨風往右。只在位置變動時重算。
 	if at := int(math.RoundToEven(t * 10)); at != s.cloudAt {
 		s.cloudAt = at
 		u := float64(at) / 10
@@ -233,14 +256,18 @@ func (s *sky) paint(w, rows int, ax axis, hour, t float64) {
 		low = mix(hex("ffb27a"), hex("ffe6b8"), smooth(math.Sin(math.Pi*math.Mod(wrapHour(hour)+18, 12)/12)*1.4)).light()
 	}
 	base := nightColor.light()
+	var depth [16]float64
+	for y := range n {
+		depth[y] = .26 + .62*math.Pow(float64(y+1)/float64(n), 1.15)
+	}
 	for x := range w {
-		c := tint(skyStops, (float64(x)+.5-ax.x0)/ax.width*24).light()
+		c := s.hue[x]
 		far := math.Abs(float64(x) - sx)
 		far = min(far, math.Abs(ax.width-far))
 		lit := .34 + .66*math.Exp(-(far/44)*(far/44)) // 太陽附近才亮
 		for y := range n {
 			p := base
-			p.blend(c, (.26+.62*math.Pow(float64(y+1)/float64(n), 1.15))*lit)
+			p.blend(c, depth[y]*lit)
 			p.blend(low, s.clouds[y*((w+1)/2)+x/2]*(.02+.30*(lit-.34)))
 			*s.at(x, y) = p
 		}
@@ -254,7 +281,7 @@ func (s *sky) paint(w, rows int, ax axis, hour, t float64) {
 		for x := max(0, int(cx-reach)); x < min(w, int(cx+reach)+1); x++ {
 			for y := range n {
 				dx, dy := float64(x)-cx, (float64(y)-sy)*1.05
-				d, k := math.Hypot(dx, dy), 1.
+				d, k := math.Sqrt(dx*dx+dy*dy), 1.
 				if d >= core { // 光暈緩緩伸縮
 					k = strength * math.Exp(-(d-core)/(spread*(.72+.56*noise(math.Atan2(dy, dx)*1.6+9, t*.55))))
 				}
@@ -269,6 +296,16 @@ func (s *sky) paint(w, rows int, ax axis, hour, t float64) {
 			}
 		}
 	}
+	s.base = s.base[:0]
+	if stable {
+		s.base = append(s.base, s.px...)
+	}
+	s.stars()
+}
+
+func (s *sky) stars() {
+	clear(s.specks)
+	w, n, ax, t := s.w, 2*s.rows, s.axis, s.t
 	for _, p := range scatter.stars { // 星星只在夜裡那一側
 		h := wrapHour((p.x*float64(w) - ax.x0) / ax.width * 24)
 		k := (5 - h) / 1.5
@@ -322,11 +359,7 @@ func (s *sky) title(name, old headline, dt, dir, age float64) {
 	const top = 0
 	w, n, t := s.w, s.rows*2, s.t
 	sx, sy, power, sun := s.orb()
-	type mark struct {
-		x, y int
-		k    float64
-	}
-	var marks []mark
+	marks := s.marks[:0]
 	dot := func(x, y int, c light, k float64) {
 		if y >= 0 && y < n && x >= 0 && x < w {
 			s.at(x, y).blend(c, k)
@@ -337,9 +370,9 @@ func (s *sky) title(name, old headline, dt, dir, age float64) {
 		cold, warm = light{232, 236, 250}, light{255, 240, 208}
 	}
 	ink := func(x, y float64) light { // 靠近太陽偏暖，遠的偏冷
-		d := math.Hypot(x-sx, (y-sy)*1.4) / 46
+		dx, dy := x-sx, (y-sy)*1.4
 		c := cold
-		c.blend(warm, math.Exp(-d*d))
+		c.blend(warm, math.Exp(-(dx*dx+dy*dy)/(46*46)))
 		return c
 	}
 	if dt < .6 { // 舊筆畫先退成細塵，多出來的往前飄散
@@ -352,7 +385,7 @@ func (s *sky) title(name, old headline, dt, dir, age float64) {
 			}
 			q := max(0, (dt-.12*u-.10*grain)/.5)
 			if q < .3 {
-				marks = append(marks, mark{old.x + p.x, top + p.y, .96 * (1 - smooth(q/.3))})
+				marks = append(marks, skyMark{old.x + p.x, top + p.y, .96 * (1 - smooth(q/.3))})
 			}
 			if j%2 == 1 && q > .05 && q < .8 && len(old.px) > len(name.px) {
 				x, y := float64(old.x+p.x), float64(top+p.y)
@@ -361,7 +394,7 @@ func (s *sky) title(name, old headline, dt, dir, age float64) {
 		}
 	}
 	wide := float64(name.px[len(name.px)-1].x + 1)
-	var edges []pixel
+	edges := s.edges[:0]
 	for j, p := range name.px {
 		grain, fade := dust(p.x*131+p.y*37), 1.
 		if name.faded {
@@ -373,7 +406,9 @@ func (s *sky) title(name, old headline, dt, dir, age float64) {
 				u = 1 - u
 			}
 			if q := (dt - .12*u - .10*grain) / .5; q < 1 {
-				q = max(0, q)
+				if q <= 0 {
+					continue
+				}
 				m := smooth(q)
 				x, y := float64(p.x), float64(p.y)
 				fromX, fromY := x-24-60*grain, y+(grain-.6)*18
@@ -388,7 +423,7 @@ func (s *sky) title(name, old headline, dt, dir, age float64) {
 					s.speck(float64(name.x)+atX+z*.9, top+atY+grain*.9, ink(x, y), fade*math.Sqrt(puff)*(.45+.55*z))
 				}
 				if q > .55 {
-					marks = append(marks, mark{name.x + p.x, top + p.y, .96 * fade * smooth((q-.55)/.45)})
+					marks = append(marks, skyMark{name.x + p.x, top + p.y, .96 * fade * smooth((q-.55)/.45)})
 				}
 				continue
 			}
@@ -396,11 +431,13 @@ func (s *sky) title(name, old headline, dt, dir, age float64) {
 		if p.edge && grain < .04+.14*age {
 			edges = append(edges, p)
 		}
-		marks = append(marks, mark{name.x + p.x, top + p.y, fade})
+		marks = append(marks, skyMark{name.x + p.x, top + p.y, fade})
 	}
+	s.marks, s.edges = marks, edges
 	burnt := light{60, 36, 20}
 	for _, m := range marks { // 影子先落，字再疊上去；蓋到太陽時四周壓更暗，字才讀得到
-		hot := smooth((9-math.Hypot(float64(m.x)-sx, float64(m.y)-sy))/6) * power
+		dx, dy := float64(m.x)-sx, float64(m.y)-sy
+		hot := smooth((9-math.Sqrt(dx*dx+dy*dy))/6) * power
 		dot(m.x+1, m.y+1, light{8, 9, 16}, (.26+.2*hot)*m.k)
 		if hot > 0 {
 			dot(m.x-1, m.y, burnt, .5*hot*m.k)

@@ -166,13 +166,10 @@ func defaultHintIDs() []string {
 
 // pressOf 是畫面上寫的鍵名按下去是哪個鍵；寫兩個鍵的(↑↓)點不了
 func pressOf(label string) string {
-	if k, ok := map[string]string{"Enter": "enter", "Esc": "esc", "Tab": "tab", "→": "right", "←": "left", tr("空白", "Space"): "space", "PgUp": "pgup", "PgDn": "pgdown"}[label]; ok {
-		return k
-	}
 	if len(label) == 1 {
 		return label
 	}
-	return ""
+	return map[string]string{"Enter": "enter", "Esc": "esc", "Tab": "tab", "→": "right", "←": "left", tr("空白", "Space"): "space", "PgUp": "pgup", "PgDn": "pgdown"}[label]
 }
 
 func (d *desk) hints() []hint {
@@ -322,15 +319,15 @@ func (d *desk) fitHints(hs []hint, custom *[]string) (fitted []hint, gap, droppe
 			return nil, 0, 0
 		}
 	}
-	width := func(gap int) int {
-		n := -gap
-		for _, h := range hs {
-			n += cells(d.label(h.key)) + 1 + cells(h.what) + gap
-		}
-		return n
+	width := func(h hint) int {
+		return cells(d.label(h.key)) + 1 + cells(h.what)
+	}
+	used := 0
+	for _, h := range hs {
+		used += width(h)
 	}
 	gap = 4
-	for width(gap) > d.w-2*pad && len(hs) > 1 { // 放不下先收窄間隔，再省略：自訂順序從右邊省，預設照 rank
+	for used+gap*(len(hs)-1) > d.w-2*pad && len(hs) > 1 { // 放不下先收窄間隔，再省略：自訂順序從右邊省，預設照 rank
 		if gap > 2 {
 			gap--
 			continue
@@ -351,6 +348,7 @@ func (d *desk) fitHints(hs []hint, custom *[]string) (fitted []hint, gap, droppe
 				}
 			}
 		}
+		used -= width(hs[worst])
 		hs = slices.Delete(hs, worst, worst+1)
 		dropped++
 		gap = 4
@@ -360,6 +358,7 @@ func (d *desk) fitHints(hs []hint, custom *[]string) (fitted []hint, gap, droppe
 
 func (d *desk) layoutHints(hs []hint, custom *[]string) (out line, dropped int) {
 	hs, gap, dropped := d.fitHints(hs, custom)
+	out = slices.Grow(d.canvas.hints[:0], 3*len(hs))
 	for i, h := range hs {
 		if i > 0 {
 			out = append(out, run{text: strings.Repeat(" ", gap)})
@@ -367,6 +366,7 @@ func (d *desk) layoutHints(hs []hint, custom *[]string) (out line, dropped int) 
 		key := pressOf(h.key)
 		out = append(out, run{text: d.label(h.key), ink: inkMain, bold: true, key: key}, run{text: " " + h.what, ink: inkDim, key: key})
 	}
+	d.canvas.hints = out
 	return out, dropped
 }
 
