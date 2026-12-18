@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -61,15 +62,24 @@ func (d *desk) ask(only string) tea.Cmd {
 	if only == "" {
 		d.lastAsk = time.Now()
 	}
-	var cmds []tea.Cmd
+	var pending []*acpTool
 	for _, t := range d.hub.tools {
 		if t, ok := t.(*acpTool); ok && (only == "" || t.cli == only) && !d.asking[t.cli] {
 			d.asking[t.cli] = true
-			cmds = append(cmds, func() tea.Msg {
-				changed, err := t.ask()
-				return askedMsg{t.cli, changed, err}
-			})
+			pending = append(pending, t)
 		}
+	}
+	home := d.hub.home
+	missing := sync.OnceValue(func() map[string]bool { return missingCommands(home, pending) })
+	var cmds []tea.Cmd
+	for _, t := range pending {
+		cmds = append(cmds, func() tea.Msg {
+			if missing()[t.Ask[0]] {
+				return askedMsg{t.cli, os.Remove(t.savedPath()) == nil, errNoTool}
+			}
+			changed, err := t.ask()
+			return askedMsg{t.cli, changed, err}
+		})
 	}
 	return tea.Batch(cmds...)
 }

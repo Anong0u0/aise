@@ -10,14 +10,15 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf16"
@@ -29,11 +30,15 @@ import (
 type acpTool struct {
 	home, cli string
 	acpSpec
-	known bool
-	mark  string
-	list  []Session
+	known    bool
+	mark     string
+	rules    *askRules
+	list     []Session
+	snapshot atomic.Pointer[acpSnapshot]
 
 	// 下面幾欄只有背景查詢會改
+	project     acpProject
+	verified    string
 	checkedBin  string
 	checkedIsAI bool
 }
@@ -132,23 +137,29 @@ func (t *acpTool) savedPath() string {
 
 // count 是快取裡的對話數；只看命名時 sessions 不會展開 t.list，設定頁與工具切換用它判斷是否顯示
 func (t *acpTool) count() int {
-	return len(t.saved())
+	_, rows := t.saved()
+	return len(rows)
 }
 
 func (t *acpTool) sessions(sel selection, refresh bool) ([]Session, error) {
-	if mark := fileMark(t.savedPath()); refresh && mark != t.mark {
-		t.mark, t.list = mark, nil
-		for _, a := range t.saved() {
+	if sel.scope == namedSessions && len(sel.ids) == 0 {
+		return nil, nil
+	}
+	if mark, rows := t.saved(); mark == "" || mark != t.mark || t.rules != sel.rules {
+		t.mark, t.rules = mark, sel.rules
+		t.list = make([]Session, 0, len(rows))
+		for _, a := range rows {
 			s := Session{Tool: t.cli, ID: a.ID, Cwd: a.Cwd, Title: a.Title, Updated: a.Updated, Path: a.Path,
 				Talk: &talk{reply: reply{text: a.Reply.Text, at: a.Reply.At, state: a.State}}}
-			for _, line := range a.Said {
-				s.Talk.said = append(s.Talk.said, said{line.At.Local(), line.Text})
-			}
 			if len(a.Said) > 0 {
+				s.Talk.said = make([]said, len(a.Said))
+				for i, line := range a.Said {
+					s.Talk.said[i] = said{line.At.Local(), line.Text}
+				}
 				s.First = a.Said[0].Text
 			}
 			if a.State == replyDone {
-				s.Talk.reply.ask = question(a.Reply.Text)
+				s.Talk.reply.ask = sel.rules.question(a.Reply.Text)
 			}
 			t.list = append(t.list, s)
 		}
@@ -156,12 +167,31 @@ func (t *acpTool) sessions(sel selection, refresh bool) ([]Session, error) {
 	return t.list, nil
 }
 
-func (t *acpTool) saved() []acpSession {
-	var out []acpSession
-	if b, err := os.ReadFile(t.savedPath()); err == nil {
-		json.Unmarshal(b, &out)
+// 清單和背景查詢共用同一份唯讀資料。存檔未變就不重解整份訊息。
+type acpSnapshot struct {
+	mark string
+	rows []acpSession
+}
+
+func (t *acpTool) saved() (string, []acpSession) {
+	path := t.savedPath()
+	sig, id, ok := pathVersion(path)
+	if !ok {
+		t.snapshot.Store(nil)
+		return "-", nil
 	}
-	return out
+	mark := stamp(sig, id)
+	if old := t.snapshot.Load(); old != nil && old.mark == mark {
+		return mark, old.rows
+	}
+	var rows []acpSession
+	b, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(b, &rows) != nil || id == (identity{}) {
+		t.snapshot.Store(nil)
+		return "", rows
+	}
+	t.snapshot.Store(&acpSnapshot{mark, rows})
+	return mark, rows
 }
 
 var errNoTool = errors.New("not installed")
@@ -204,18 +234,39 @@ func (t *acpTool) ask() (changed bool, err error) {
 	return t.save(list)
 }
 
+func sameACP(a, b acpSession) bool {
+	return a.ID == b.ID && a.Cwd == b.Cwd && a.Title == b.Title && a.Updated == b.Updated &&
+		a.Path == b.Path && a.Mark == b.Mark && a.Reply == b.Reply && a.State == b.State &&
+		(a.Said == nil) == (b.Said == nil) && slices.Equal(a.Said, b.Said)
+}
+
 func (t *acpTool) save(list []acpSession) (changed bool, err error) {
+	path := t.savedPath()
+	// 首次仍逐位元比對，確認檔案是目前的格式後，才直接比較內容。
+	snap := t.snapshot.Load()
+	if snap != nil && snap.mark == t.verified && (snap.rows == nil) == (list == nil) &&
+		slices.EqualFunc(list, snap.rows, sameACP) && fileMark(path) == snap.mark {
+		return false, nil
+	}
 	b, err := json.Marshal(list)
 	if err != nil {
 		return false, err
 	}
-	if old, err := os.ReadFile(t.savedPath()); err == nil && bytes.Equal(old, b) {
+	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, b) {
+		if snap != nil && fileMark(path) == snap.mark {
+			t.verified = snap.mark
+		}
 		return false, nil
 	}
-	return true, writeCache(t.savedPath(), b)
+	return true, writeCache(path, b)
 }
 
 var errNoList = errors.New("no session list")
+
+// 背景讀取時可能還在切換語言，顯示錯誤時才決定用哪一種。
+type acpError struct{ zh, en string }
+
+func (e acpError) Error() string { return tr(e.zh, e.en) }
 
 // fetch 用 ACP 問有哪些對話：標準輸入輸出上，一行一個 JSON-RPC
 func (t *acpTool) fetch() ([]acpSession, error) {
@@ -264,9 +315,9 @@ func (t *acpTool) fetch() ([]acpSession, error) {
 				}
 				return json.Unmarshal(m.Result, result)
 			case ctx.Err() != nil:
-				return fmt.Errorf(tr("%.0f 秒沒有回應", "no response in %.0f seconds"), patience.Seconds())
+				return acpError{fmt.Sprintf("%.0f 秒沒有回應", patience.Seconds()), fmt.Sprintf("no response in %.0f seconds", patience.Seconds())}
 			case err != nil:
-				return errors.New(tr("沒有回答就結束了", "it exited without answering"))
+				return acpError{"沒有回答就結束了", "it exited without answering"}
 			}
 		}
 	}
@@ -361,44 +412,86 @@ func qwenFolders(root string) []string {
 
 // readFiles 填上內容；對話檔沒變的沿用上次讀的
 func (t *acpTool) readFiles(list []acpSession) {
-	old, ids := map[string]acpSession{}, map[string]bool{}
-	for _, a := range t.saved() {
-		old[a.ID] = a
+	if t.Files == "" || len(list) == 0 {
+		for i := range list {
+			list[i].Path, list[i].State = "", replyUnread
+		}
+		return
 	}
+	var wg sync.WaitGroup
+	var old map[string]*acpSession
+	read := func() {
+		_, prev := t.saved()
+		old = make(map[string]*acpSession, len(prev))
+		for i := range prev {
+			old[prev[i].ID] = &prev[i]
+		}
+	}
+	if len(list) > 1 && t.snapshot.Load() == nil {
+		wg.Go(read)
+	} else {
+		read()
+	}
+	ids := make(map[string]bool, len(list))
 	for _, a := range list {
 		ids[a.ID] = true
 	}
-	var files map[string]string
-	if t.Files != "" {
-		files = transcripts(untilde(t.home, t.Files), ids)
-	}
-	next := make(chan *acpSession)
-	var wg sync.WaitGroup
-	for range min(4, runtime.NumCPU()) {
-		wg.Go(func() {
-			for a := range next {
-				if o := old[a.ID]; o.Path == a.Path && o.Mark == a.Mark {
-					a.Said, a.Reply, a.State = o.Said, o.Reply, o.State
-				} else {
-					a.readFile()
-				}
-				if a.Title == "" && len(a.Said) > 0 {
-					a.Title = a.Said[0].Text
-				}
-			}
-		})
-	}
-	for i := range list {
+	files := transcripts(untilde(t.home, t.Files), ids, &t.project)
+	wg.Wait()
+	parallel(len(list), func(i int) {
 		a := &list[i]
 		if a.Path = files[a.ID]; a.Path == "" {
 			a.State = replyUnread
-			continue
+			return
 		}
 		a.Mark = fileMark(a.Path)
-		next <- a
+		if o := old[a.ID]; o != nil && o.Path == a.Path && o.Mark == a.Mark {
+			a.Said, a.Reply, a.State = o.Said, o.Reply, o.State
+		} else {
+			a.readFile()
+		}
+		if a.Title == "" && len(a.Said) > 0 {
+			a.Title = a.Said[0].Text
+		}
+	})
+}
+
+// 找路徑時，檔名直接給出 id 就只檢查目錄增刪。其餘檔案還要看檔頭有沒有改過。
+type acpProject struct {
+	root  string
+	ids   map[string]bool
+	files map[string]string
+	paths []acpPath
+}
+
+type acpPath struct {
+	path string
+	sig  [2]int64
+	id   identity
+}
+
+func (p *acpProject) fresh(root string, ids map[string]bool) bool {
+	if p.root != root || len(p.paths) == 0 || p.ids == nil || !maps.Equal(p.ids, ids) {
+		return false
 	}
-	close(next)
-	wg.Wait()
+	for _, a := range p.paths {
+		if sig, id, ok := pathVersion(a.path); !ok || sig != a.sig || id != a.id {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *acpProject) track(path string) {
+	if p.ids == nil {
+		return
+	}
+	sig, id, ok := pathVersion(path)
+	if !ok || id == (identity{}) {
+		p.ids = nil
+		return
+	}
+	p.paths = append(p.paths, acpPath{path, sig, id})
 }
 
 type scanLimit struct {
@@ -425,57 +518,101 @@ func skipScanDir(name string) bool {
 }
 
 // transcripts 在資料夾底下找每段的對話檔：檔名是 id 或「時間_id」，不然看檔案開頭寫的 id，再不然看所在的資料夾名
-func transcripts(root string, ids map[string]bool) map[string]string {
-	return transcriptsWithLimit(root, ids, nil)
+func transcripts(root string, ids map[string]bool, cache *acpProject) map[string]string {
+	return transcriptsWithLimit(root, ids, cache, nil)
 }
 
-func transcriptsWithLimit(root string, ids map[string]bool, limit *scanLimit) map[string]string {
+func transcriptsWithLimit(root string, ids map[string]bool, cache *acpProject, limit *scanLimit) map[string]string {
 	if real, err := filepath.EvalSymlinks(root); err == nil {
 		root = real
 	}
-	out := map[string]string{}
-	top := strings.Count(root, string(filepath.Separator))
-	filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
-		if limit != nil {
-			if len(out) > 0 || limit.exhausted() {
-				return filepath.SkipAll
-			}
-			limit.entries--
-			depth := strings.Count(p, string(filepath.Separator)) - top
-			if e != nil && e.IsDir() && (depth >= limit.depth || depth > 0 && skipScanDir(e.Name())) {
-				return filepath.SkipDir
-			}
+	index := acpProject{root: root}
+	if cache != nil {
+		if cache.fresh(root, ids) {
+			return cache.files
 		}
-		if err != nil || filepath.Ext(p) != ".jsonl" {
-			return nil
-		}
-		name := strings.TrimSuffix(e.Name(), ".jsonl")
+		index.ids = ids
+	}
+	index.files = make(map[string]string, len(index.ids))
+	var head []byte
+	match := func(p, filename string) {
+		name := strings.TrimSuffix(filename, ".jsonl")
 		if _, after, ok := strings.Cut(name, "_"); ok && ids[after] {
 			name = after
 		}
 		if ids[name] {
-			out[name] = p
-			return nil
+			index.files[name] = p
+			return
 		}
-		for _, id := range append(headIDs(p), filepath.Base(filepath.Dir(p))) {
-			if ids[id] && out[id] == "" {
-				out[id] = p
+		index.track(p)
+		if head == nil {
+			head = make([]byte, 2048)
+		}
+		found, ok := headIDs(p, head)
+		if !ok {
+			index.ids = nil
+		}
+		for _, id := range append(found, filepath.Base(filepath.Dir(p))) {
+			if ids[id] && index.files[id] == "" {
+				index.files[id] = p
 			}
 		}
-		return nil
-	})
-	return out
+	}
+	// 順序同 filepath.WalkDir，只替目錄和對話檔拼路徑。
+	var walk func(string, fs.DirEntry, int)
+	walk = func(p string, e fs.DirEntry, depth int) {
+		if limit != nil {
+			if len(index.files) > 0 || limit.exhausted() {
+				return
+			}
+			limit.entries--
+		}
+		if strings.HasSuffix(e.Name(), ".jsonl") {
+			match(p, e.Name())
+		}
+		if !e.IsDir() {
+			return
+		}
+		if limit != nil && (depth >= limit.depth || depth > 0 && skipScanDir(e.Name())) {
+			return
+		}
+		index.track(p)
+		entries, err := os.ReadDir(p)
+		if err != nil {
+			index.ids = nil
+		}
+		for _, child := range entries {
+			if limit != nil && (len(index.files) > 0 || limit.exhausted()) {
+				return
+			}
+			if child.IsDir() || strings.HasSuffix(child.Name(), ".jsonl") {
+				walk(filepath.Join(p, child.Name()), child, depth+1)
+			}
+		}
+	}
+	if st, err := os.Lstat(root); err == nil {
+		walk(root, fs.FileInfoToDirEntry(st), 0)
+	} else {
+		index.ids = nil
+	}
+	if cache != nil {
+		*cache = acpProject{}
+		if index.ids != nil {
+			*cache = index
+		}
+	}
+	return index.files
 }
 
 var headIDRe = pattern(`"(?:id|sessionId)":\s*"([^"]+)"`)
 
 // headIDs 是檔案開頭寫的 id：omp 從別段分出來的對話，檔名還是原本那段的
-func headIDs(path string) (ids []string) {
-	head, _ := readHead(path, make([]byte, 2048))
+func headIDs(path string, buf []byte) (ids []string, ok bool) {
+	head, ok := readHead(path, buf)
 	for _, m := range headIDRe().FindAllSubmatch(head, -1) {
 		ids = append(ids, string(m[1]))
 	}
-	return ids
+	return ids, ok
 }
 
 func readHead(path string, buf []byte) (head []byte, ok bool) {
@@ -489,26 +626,33 @@ func readHead(path string, buf []byte) (head []byte, ok bool) {
 }
 
 func (a *acpSession) readFile() {
-	raw, err := os.ReadFile(a.Path)
+	f, err := os.Open(a.Path)
 	if err != nil {
 		a.State = replyUnread
 		return
 	}
-	for l := range bytes.Lines(raw) {
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		a.State = replyUnread
+		return
+	}
+	for _, l := range matchingLines(f, st.Size(), []byte(`"user`)) {
 		if !bytes.Contains(l, []byte(`"user"`)) && !bytes.Contains(l, []byte(`"user.message"`)) {
 			continue
 		}
 		if line := readACPLine(l); line.user {
-			if text := tidySaid(line.text); text != "" && !commandRe().MatchString(text) {
+			if text := tidySaid(line.text); isMessage(text) {
 				a.Said = append(a.Said, acpSaid{line.at, text})
 			}
 		}
 	}
+	slices.Reverse(a.Said)
 	var last time.Time
 	if n := len(a.Said); n > 0 {
 		last = a.Said[n-1].At
 	}
-	r := lastReply(acpSpeaker{}, a.Path, last)
+	r := (replyJob{by: acpSpeaker{}, last: last}).scan(f, st.Size(), nil)
 	a.Reply, a.State = acpSaid{r.at, r.text}, r.state
 }
 

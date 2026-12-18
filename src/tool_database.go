@@ -40,7 +40,8 @@ func (s *sessionDB) beginRead(path string) error {
 	}
 	if s.conn == nil || !os.SameFile(st, s.file) {
 		s.close()
-		uri := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(path), "/"), RawQuery: "mode=ro&_pragma=busy_timeout(2000)"}
+		// 每批順讀一次後就沿用 rows。每條連線只留 384 KiB 頁面，不重複快取整批資料；短暫寫入鎖則等待再讀。
+		uri := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(path), "/"), RawQuery: "mode=ro&_pragma=cache_size(-384)&_pragma=busy_timeout(2000)"}
 		db, err := sql.Open("sqlite", uri.String())
 		if err != nil {
 			return err
@@ -78,6 +79,8 @@ func (s *sessionDB) endRead() {
 type selection struct {
 	scope loadScope
 	ids   []string
+	rules *askRules
+	procs *processList
 }
 
 func (s *sessionDB) covers(want selection) bool {

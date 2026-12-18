@@ -21,6 +21,7 @@ type agyTool struct {
 	db      sessionDB
 	mark    string
 	history map[string]agyInfo
+	rules   *askRules
 }
 
 func (t *agyTool) name() string { return "agy" }
@@ -37,6 +38,9 @@ func (t *agyTool) sessions(sel selection, refresh bool) ([]Session, error) {
 	path := agyHistoryPath(t.home)
 	if mark := fileMark(path); mark != t.mark {
 		t.mark, t.history = mark, readAgyHistory(path)
+		for i := range t.db.rows {
+			t.db.rows[i].Talk = nil
+		}
 	}
 	if sel.scope < browseSessions {
 		for id, info := range t.history {
@@ -54,7 +58,7 @@ func (t *agyTool) sessions(sel selection, refresh bool) ([]Session, error) {
 	if len(ss) == 0 {
 		return nil, err
 	}
-	running := agyRunning(filepath.Join(t.home, ".gemini/antigravity-cli/presence"))
+	running := agyRunning(filepath.Join(t.home, ".gemini/antigravity-cli/presence"), sel.procs)
 	for i := range ss {
 		ss[i].Running = running[ss[i].ID]
 	}
@@ -94,7 +98,18 @@ func (t *agyTool) loadSessions(sel selection) ([]Session, error) {
 		}
 	}
 	if sel.scope != exportSessions {
-		t.readTalks(ss)
+		if t.rules != sel.rules {
+			t.rules = sel.rules
+			for i := range ss {
+				ss[i].Talk = nil
+				rows[i].Talk = nil
+			}
+		}
+		if t.readTalks(ss) {
+			for i := range ss {
+				rows[i].Talk = ss[i].Talk
+			}
+		}
 	}
 	return ss, err
 }
@@ -196,17 +211,23 @@ func (t *agyTool) rowsLocked(sel selection) ([]Session, error) {
 }
 
 // readTalks 取自 agy 自己的搜尋索引：有說話順序，沒有時間
-func (t *agyTool) readTalks(ss []Session) {
+func (t *agyTool) readTalks(ss []Session) bool {
 	at, ids := map[string]int{}, []string{}
 	for i, s := range ss {
+		if s.Talk != nil {
+			continue
+		}
 		at[s.ID], ids = i, append(ids, s.ID)
 		ss[i].Talk = &talk{reply: reply{state: replyUnread}}
+	}
+	if len(ids) == 0 {
+		return false
 	}
 	list, _ := json.Marshal(ids)
 	rows, err := t.db.conn.QueryContext(context.Background(), `SELECT conversation_id,user_body,user_step_byte_offsets,agent_body,agent_step_byte_offsets
  FROM conversations_fts WHERE chunk_index>=0 AND conversation_id IN (SELECT value FROM json_each(?)) ORDER BY conversation_id,chunk_index`, string(list))
 	if err != nil {
-		return
+		return false
 	}
 	defer rows.Close()
 	lastID, asked, answered := "", -1, -1 // 步驟編號：你最後一句、它最後一次說話
@@ -220,14 +241,15 @@ func (t *agyTool) readTalks(ss []Session) {
 		if id != lastID {
 			lastID, asked, answered, s.Talk.reply = id, -1, -1, reply{}
 		}
-		for step, text := range agySteps(user, userAt) {
-			if text = tidySaid(text); text != "" && !commandRe().MatchString(text) {
+		for step, text := range agySteps(user, userAt, false) {
+			if text = tidySaid(text); isMessage(text) {
 				s.Talk.said, asked = append(s.Talk.said, said{text: text}), step
 			}
 		}
-		for step, text := range agySteps(agent, agentAt) {
+		for step, text := range agySteps(agent, agentAt, true) {
 			if text = strings.TrimSpace(plain(text)); text != "" {
 				s.Talk.reply, answered = reply{text: text, at: s.Updated}, step
+				break
 			}
 		}
 		switch r := &s.Talk.reply; {
@@ -235,19 +257,29 @@ func (t *agyTool) readTalks(ss []Session) {
 		case answered < asked:
 			r.state, r.ask = replyStale, ""
 		default:
-			r.state, r.ask = replyDone, question(r.text)
+			r.state = replyDone
 		}
 	}
+	for _, i := range at {
+		if r := &ss[i].Talk.reply; r.state == replyDone {
+			r.ask = t.rules.question(r.text)
+		}
+	}
+	return rows.Err() == nil
 }
 
 // agySteps 依索引記的 [步驟, 位移] 把整段文字切回一步一步
-func agySteps(body string, offsets []byte) iter.Seq2[int, string] {
+func agySteps(body string, offsets []byte, backwards bool) iter.Seq2[int, string] {
 	return func(yield func(int, string) bool) {
 		var steps [][2]int
 		if json.Unmarshal(offsets, &steps) != nil {
 			return
 		}
-		for i, s := range steps {
+		order := slices.All(steps)
+		if backwards {
+			order = slices.Backward(steps)
+		}
+		for i, s := range order {
 			end := len(body)
 			if i+1 < len(steps) {
 				end = steps[i+1][1]

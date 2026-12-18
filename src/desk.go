@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -87,11 +88,10 @@ func (s sun) at(t float64) (hour, speed float64) {
 }
 
 type desk struct {
-	hub     *Hub
-	talks   *talks
-	askRule *askRules
-	now     time.Time
-	today   int
+	hub   *Hub
+	talks *talks
+	now   time.Time
+	today int
 
 	only       string // 只看哪一家；空的是全部
 	unnamed    bool
@@ -171,7 +171,8 @@ type desk struct {
 
 func newDesk(hub *Hub) *desk {
 	sow()
-	d := &desk{hub: hub, talks: newTalks(hub.dirs), askRule: compileAskRules(hub.conf.Ask), dir: 1, turnedAt: -9, atNow: true, trail: map[*convo]float64{}, asking: map[string]bool{}, touched: time.Now()}
+	hub.askRule = compileAskRules(hub.conf.Ask)
+	d := &desk{hub: hub, talks: newTalks(hub.dirs), dir: 1, turnedAt: -9, atNow: true, trail: map[*convo]float64{}, asking: map[string]bool{}, touched: time.Now()}
 	d.recall()
 	d.reload(d.scope(), "")
 	d.sun = sun{from: .05, to: hourOf(d.skyTime()), pull: 4.6} // 打開時太陽從午夜走到那一刻
@@ -289,13 +290,16 @@ func (d *desk) scope() loadScope {
 
 // reload 重讀每家的紀錄；keep 是重讀後要停在哪一段，空的就留在原本那段
 func (d *desk) reload(scope loadScope, keep string) {
-	done := make(chan struct{})
-	go func() { d.talks.refresh(); close(done) }()
+	var wg sync.WaitGroup
+	if d.hub.index == nil {
+		wg.Go(func() { d.hub.index = openReplyIndex(d.hub.home) })
+	}
+	wg.Go(d.talks.refresh)
 	d.hub.load(scope, true)
 	if d.mode.paged() && d.mode != atHelp {
 		d.hub.load(browseSessions, false) // 設定裡要列出忽略的，可能是平常不列的
 	}
-	<-done
+	wg.Wait()
 	d.setNow(time.Now())
 	d.gather(keep)
 	d.lastReload, d.refreshPending = time.Now(), false
@@ -312,6 +316,7 @@ func (d *desk) expand() {
 func (d *desk) gather(keep string) {
 	d.generation++
 	d.listed = d.scope()
+	d.talks.prepare(d.hub.Sessions)
 	old, at := map[string]*convo{}, 0
 	for _, c := range d.convos {
 		old[c.s.Key()] = c
@@ -336,11 +341,23 @@ func (d *desk) gather(keep string) {
 			c.when = c.said[n-1].at
 		}
 		if s.Talk != nil {
-			d.applyReply(c, s.Talk.reply)
+			c.answer(s.Talk.reply)
 		} else if o := old[s.Key()]; o != nil { // 重讀到新的之前先用舊的，畫面才不會閃
 			c.reply = o.reply
 		}
 		d.convos = append(d.convos, c)
+	}
+	// 沒變的當場確認，不必交給後續批次再重新排版。
+	if len(d.talks.replies) > 0 {
+		parallel(len(d.convos), func(i int) {
+			c := d.convos[i]
+			if c.known {
+				return
+			}
+			if old, ok := d.talks.replies[c.s.Key()]; ok && old.fresh(c.s.Path, c.lastSaid()) {
+				c.answer(old.reply)
+			}
+		})
 	}
 	slices.SortStableFunc(d.convos, func(a, b *convo) int { return b.when.Compare(a.when) })
 	d.cur, d.was, d.pending = nil, nil, nil
@@ -378,6 +395,13 @@ func (d *desk) gather(keep string) {
 	jobs, stored := d.jobs(first)
 	d.answers(first, readReplies(jobs, stored))
 	d.search(d.query)
+}
+
+func (c *convo) lastSaid() time.Time {
+	if n := len(c.said); n > 0 {
+		return c.said[n-1].at
+	}
+	return time.Time{}
 }
 
 // settle 不帶動畫地停在某一段
@@ -452,12 +476,9 @@ type repliesMsg struct {
 }
 
 func (d *desk) jobs(cs []*convo) (jobs []replyJob, stored []storedReply) {
-	for _, c := range cs {
-		last := time.Time{}
-		if n := len(c.said); n > 0 {
-			last = c.said[n-1].at
-		}
-		jobs, stored = append(jobs, replyJob{d.hub.tool(c.s.Tool).(speaker), c.s.Path, last}), append(stored, d.talks.replies[c.s.Key()])
+	jobs, stored = make([]replyJob, len(cs)), make([]storedReply, len(cs))
+	for i, c := range cs {
+		jobs[i] = replyJob{d.hub.tool(c.s.Tool).(speaker), c.s.Path, c.lastSaid(), d.hub.askRule, d.hub.index}
 	}
 	return jobs, stored
 }
@@ -467,7 +488,7 @@ func (d *desk) fetch() tea.Cmd {
 	if len(d.pending) == 0 {
 		return nil
 	}
-	batch := d.pending[:min(256, len(d.pending))]
+	batch := d.pending[:min(max(256, len(d.convos)/6), len(d.pending))]
 	d.pending = d.pending[len(batch):]
 	jobs, stored := d.jobs(batch)
 	generation := d.generation
@@ -477,16 +498,13 @@ func (d *desk) fetch() tea.Cmd {
 func (d *desk) answers(cs []*convo, stored []storedReply) {
 	for i, c := range cs {
 		d.talks.replies[c.s.Key()] = stored[i]
-		d.applyReply(c, stored[i].reply)
+		c.answer(stored[i].reply)
+	}
+	// 最後一批讀完就存，不把磁碟寫入留到終端機已經關閉之後。
+	if len(d.pending) == 0 && d.hub.index != nil {
+		d.hub.index.save()
 	}
 	d.plan, d.pages, d.dirty = nil, [4]page{}, true
-}
-
-func (d *desk) applyReply(c *convo, r reply) {
-	if d.askRule.custom() && r.state == replyDone && r.text != "" {
-		r.ask = d.askRule.question(r.text)
-	}
-	c.answer(r)
 }
 
 // askOf 是這段是不是還在等你回；超過設定的天數就不算

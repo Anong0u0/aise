@@ -18,7 +18,9 @@ func pidAlive(pid int) bool {
 	return pid > 0 && ok
 }
 
-func agyRunning(presence string) map[string]bool {
+type processList struct{}
+
+func agyRunning(presence string, _ ...*processList) map[string]bool {
 	out := map[string]bool{}
 	locks, _ := filepath.Glob(filepath.Join(presence, "*.lock"))
 	for _, p := range locks {
@@ -32,7 +34,7 @@ func agyRunning(presence string) map[string]bool {
 	return out
 }
 
-func codexProcs() []codexProc {
+func codexProcs(_ ...*processList) []codexProc {
 	ps, _ := process.Processes()
 	var out []codexProc
 	for _, p := range ps {

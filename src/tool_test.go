@@ -324,6 +324,12 @@ func TestUnreadable(t *testing.T) {
 			e.claude("11111111-1111-1111-1111-111111111111", "cli")
 			must(t, os.Chmod(e.claude("22222222-2222-2222-2222-222222222222", "cli"), 0o000))
 		}, 1, "claude 有對話讀不到"},
+		"claude 資料夾": {func(e *env) {
+			e.claude("11111111-1111-1111-1111-111111111111", "cli")
+			dir := filepath.Join(e.home, ".claude/projects/-other")
+			must(t, os.MkdirAll(dir, 0o000))
+			t.Cleanup(func() { os.Chmod(dir, 0o755) })
+		}, 1, "claude 有對話讀不到"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if strings.HasPrefix(name, "claude") && (runtime.GOOS == "windows" || os.Getuid() == 0) {

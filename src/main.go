@@ -89,8 +89,8 @@ func wantsHelp(args []string) bool {
 	return false
 }
 
-func openHub(home string) *Hub {
-	hub := NewHub(home)
+func openHub(home string, cfg config) *Hub {
+	hub := newHub(home, cfg)
 	if hub.err != nil {
 		fmt.Fprintln(os.Stderr, "aise:", hub.err)
 		os.Exit(1)
@@ -113,7 +113,7 @@ func Main() {
 	args := os.Args[1:]
 	switch {
 	case len(args) == 0:
-		hub := openHub(home)
+		hub := openHub(home, cfg)
 		_, err := tea.NewProgram(newDesk(hub), append(display(), tea.WithFilter(settled))...).Run()
 		hub.Close()
 		if err != nil {
@@ -147,7 +147,7 @@ func Main() {
 	case args[0] == "hook" && len(args) == 2:
 		os.Exit(Hook(home, args[1], os.Stdin, os.Stdout, os.Stderr))
 	case args[0] == "list" && len(args) == 1:
-		hub := openHub(home)
+		hub := openHub(home, cfg)
 		defer hub.Close()
 		out := bufio.NewWriter(os.Stdout)
 		defer out.Flush()

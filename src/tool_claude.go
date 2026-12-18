@@ -8,30 +8,31 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // identity 認得出檔案被換掉：大小和修改時間相同也算換過
 type identity struct {
-	Dev    uint64 `json:"dev"`
-	Inode  uint64 `json:"inode"`
-	Change int64  `json:"ctime"`
+	Dev    uint64
+	Inode  uint64
+	Change int64
 }
 
 type claudeEntry struct {
 	identity
-	HeadLines int      `json:"headLines"`
-	Sig       [2]int64 `json:"sig"` // mtime ns, size
-	Cwd       string   `json:"cwd"`
-	Entry     string   `json:"entry"`
-	First     string   `json:"first"`
-	Custom    string   `json:"custom,omitempty"`
-	AI        string   `json:"ai,omitempty"`
-	Summary   string   `json:"summary,omitempty"`
-	Off       int64    `json:"off"` // 標題和搬家紀錄掃到哪
+	HeadLines int
+	Sig       [2]int64 // mtime ns, size
+	Cwd       string
+	Entry     string
+	First     string
+	Custom    string
+	AI        string
+	Summary   string
+	Off       int64 // 標題和搬家紀錄掃到哪
 }
 
 // auto 是程式開的：claude -p，或 TypeScript、Python 的 Agent SDK
@@ -41,12 +42,18 @@ func (e *claudeEntry) auto() bool {
 
 // claudeTool 掃 claude 的對話檔，掃過的記在快取
 type claudeTool struct {
-	home  string
-	dirs  []string
-	files []string // 照 dirs 的順序
-	cache map[string]*claudeEntry
-
-	failed error // 上次重讀時有讀不到的
+	home      string
+	dirs      []string
+	files     []string // 照 dirs 的順序
+	cache     map[string]*claudeEntry
+	cacheSize int
+	projects  []claudeProject
+	roots     []claudeProject
+	live      map[string]claudeProcess
+	scope     loadScope
+	ids       []string
+	rows      []Session
+	failed    error // 上次重讀時有讀不到的
 }
 
 func (t *claudeTool) name() string { return "claude" }
@@ -72,7 +79,7 @@ func appendCustomTitle(path, sid, name string) error {
 		return err
 	}
 	defer f.Close()
-	// 欄位順序和 claude /rename 寫的一樣(type 在最前面)，claudeTitles 靠這個格式找
+	// 欄位順序和 claude /rename 寫的一樣(type 在最前面)，readMark 靠這個格式找
 	b, _ := json.Marshal(struct {
 		Type        string `json:"type"`
 		CustomTitle string `json:"customTitle"`
@@ -87,11 +94,11 @@ const claudeEnv = "CLAUDE_CONFIG_DIR"
 // claudeDir 是對話檔所在的資料夾：<資料夾>/projects/<專案>/<id>.jsonl
 func claudeDir(path string) string { return filepath.Dir(filepath.Dir(filepath.Dir(path))) }
 
-var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var uuidRe = pattern(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // remove 刪 transcript 和同 id 的資料夾(subagent 紀錄、檔案備份、環境)：claude 沒有刪除的指令
 func (t *claudeTool) remove(s Session) error {
-	if !uuidRe.MatchString(s.ID) { // id 會拼進要遞迴刪除的路徑
+	if !uuidRe().MatchString(s.ID) { // id 會拼進要遞迴刪除的路徑
 		return fmt.Errorf(tr("id 格式不對：%q", "bad id: %q"), s.ID)
 	}
 	if filepath.Base(s.Path) != s.ID+".jsonl" {
@@ -108,14 +115,29 @@ func (t *claudeTool) remove(s Session) error {
 }
 
 type claudeLine struct {
-	Type          string          `json:"type"`
-	Cwd           string          `json:"cwd"`
-	Entrypoint    string          `json:"entrypoint"`
-	IsMeta        bool            `json:"isMeta"`
-	ToolUseResult json.RawMessage `json:"toolUseResult"`
+	Type          string     `json:"type"`
+	Cwd           string     `json:"cwd"`
+	Entrypoint    string     `json:"entrypoint"`
+	IsMeta        bool       `json:"isMeta"`
+	ToolUseResult toolResult `json:"toolUseResult"`
 	Message       struct {
-		Content json.RawMessage `json:"content"`
+		Content claudeText `json:"content"`
 	} `json:"message"`
+}
+
+// 不另複製整段 JSON。工具結果只看欄位是否出現，值是 null 也算。
+type toolResult struct{ present bool }
+
+func (r *toolResult) UnmarshalJSON([]byte) error {
+	r.present = true
+	return nil
+}
+
+type claudeText string
+
+func (s *claudeText) UnmarshalJSON(raw []byte) error {
+	*s = claudeText(userText(raw))
+	return nil
 }
 
 func userText(raw json.RawMessage) string {
@@ -178,8 +200,8 @@ func (e *claudeEntry) readHead(line []byte) {
 	if e.Entry == "" {
 		e.Entry = o.Entrypoint
 	}
-	if e.First == "" && o.Type == "user" && !o.IsMeta && o.ToolUseResult == nil {
-		if text := userText(o.Message.Content); text != "" && !strings.HasPrefix(text, "<") {
+	if e.First == "" && o.Type == "user" && !o.IsMeta && !o.ToolUseResult.present {
+		if text := string(o.Message.Content); text != "" && !strings.HasPrefix(text, "<") {
 			e.First = clip(text, 300)
 		}
 	}
@@ -221,8 +243,8 @@ func (e *claudeEntry) readMark(line []byte) {
 	}
 }
 
-func signature(st os.FileInfo) ([2]int64, identity) {
-	return [2]int64{st.ModTime().UnixNano(), st.Size()}, fileID(st)
+func signature(f *os.File, st os.FileInfo) ([2]int64, identity) {
+	return [2]int64{st.ModTime().UnixNano(), st.Size()}, fileID(f, st)
 }
 
 func scanClaude(path string, old *claudeEntry, r *bufio.Reader) (*claudeEntry, error) {
@@ -235,7 +257,7 @@ func scanClaude(path string, old *claudeEntry, r *bufio.Reader) (*claudeEntry, e
 	if err != nil {
 		return nil, err
 	}
-	sig, id := signature(st)
+	sig, id := signature(f, st)
 	var e claudeEntry
 	if old != nil && old.Inode == id.Inode && old.Dev == id.Dev && sig[1] > old.Sig[1] {
 		e = *old
@@ -296,65 +318,189 @@ func (t *claudeTool) glob(pattern string) []string {
 	return out
 }
 
-func (t *claudeTool) refresh() {
-	cachePath := filepath.Join(t.home, ".cache/aise/claude2.json")
-	old := t.cache
-	if old == nil {
-		if b, err := os.ReadFile(cachePath); err == nil {
-			json.Unmarshal(b, &old)
+// 目錄版本只能用來重用檔名清單。內容可能從硬連結改寫，檔案本身仍然逐個比對。
+type claudeProject struct {
+	dir   string
+	id    identity
+	sig   [2]int64
+	files []string
+	err   error
+}
+
+func (p *claudeProject) list(dir string, root bool) bool {
+	sig, id, ok := pathVersion(dir)
+	if ok && p.dir == dir && p.id == id && p.sig == sig && id != (identity{}) {
+		return false
+	}
+	next := claudeProject{dir: dir}
+	if ok {
+		if entries, err := os.ReadDir(dir); err != nil {
+			next.err = err
+		} else {
+			next.id, next.sig = id, sig
+			for _, e := range entries {
+				if root && (e.IsDir() || e.Type()&os.ModeSymlink != 0) || !root && strings.HasSuffix(e.Name(), ".jsonl") {
+					next.files = append(next.files, filepath.Join(dir, e.Name()))
+				}
+			}
 		}
 	}
+	if next.dir == p.dir && next.id == p.id && next.sig == p.sig && slices.Equal(p.files, next.files) {
+		p.err = next.err
+		return false
+	}
+	*p = next
+	return true
+}
+
+func (t *claudeTool) listFiles() bool {
+	if t.roots == nil {
+		t.roots = make([]claudeProject, len(t.dirs))
+	}
+	var dirs []string
+	for i, base := range t.dirs {
+		root := &t.roots[i]
+		root.list(filepath.Join(base, "projects"), true)
+		if i == 0 {
+			dirs = root.files
+		} else {
+			dirs = slices.Concat(dirs, root.files)
+		}
+	}
+	var changed atomic.Bool
+	if len(t.projects) != len(dirs) {
+		t.projects = make([]claudeProject, len(dirs))
+		changed.Store(true)
+	}
+	parallel(len(dirs), func(i int) {
+		if t.projects[i].list(dirs[i], false) {
+			changed.Store(true)
+		}
+	})
+	if changed.Load() || t.files == nil {
+		t.files = make([]string, 0, len(t.cache))
+		for _, p := range t.projects {
+			t.files = append(t.files, p.files...)
+		}
+	}
+	return changed.Load()
+}
+
+var claudeReaders = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 1<<20) }}
+
+func refreshClaude(path string, old *claudeEntry) (*claudeEntry, error) {
+	sig, id, ok := pathVersion(path)
+	if !ok {
+		return nil, nil
+	}
+	if old != nil && old.Sig == sig && old.identity == id {
+		return old, nil
+	}
+	r := claudeReaders.Get().(*bufio.Reader)
+	e, err := scanClaude(path, old, r)
+	r.Reset(nil)
+	claudeReaders.Put(r)
+	return e, err
+}
+
+func (t *claudeTool) refresh() {
+	if t.cache == nil {
+		t.cache = t.readCache()
+	}
+	listed := t.listFiles()
+	entries := make([]*claudeEntry, len(t.files))
+	var updated atomic.Bool
+	var failed atomic.Pointer[error]
+	parallel(len(t.files), func(i int) {
+		p := t.files[i]
+		old := t.cache[p]
+		var err error
+		if entries[i], err = refreshClaude(p, old); err != nil && !os.IsNotExist(err) {
+			failed.Store(&err)
+		}
+		if entries[i] != old {
+			updated.Store(true)
+		}
+	})
 	t.failed = nil
-	files := t.glob("projects/*/*.jsonl")
-	cache := make(map[string]*claudeEntry, len(files))
-	changed := false
-	var reader *bufio.Reader
-	for _, p := range files {
-		st, err := os.Stat(p)
-		if err != nil {
+	if err := failed.Load(); err != nil {
+		t.failed = *err
+	}
+	for _, p := range slices.Concat(t.roots, t.projects) {
+		if p.err != nil && !os.IsNotExist(p.err) {
+			t.failed = p.err
+		}
+	}
+	if !listed && !updated.Load() {
+		return
+	}
+	t.rows = nil
+	if !listed && t.cacheSize > 0 && t.extendCache(entries) {
+		return
+	}
+	cache := make(map[string]*claudeEntry, len(t.files))
+	for i, p := range t.files {
+		if e := entries[i]; e != nil {
+			cache[p] = e
+		}
+	}
+	t.cache = cache
+	t.saveCache()
+}
+
+type claudeProcess struct {
+	Pid       int    `json:"pid"`
+	SessionID string `json:"sessionId"`
+	sig       [2]int64
+	id        identity
+}
+
+func (t *claudeTool) running() map[string]bool {
+	running := map[string]bool{}
+	paths := t.glob("sessions/*.json")
+	live := make(map[string]claudeProcess, len(paths))
+	for _, f := range paths {
+		sig, id, ok := pathVersion(f)
+		if !ok {
 			continue
 		}
-		sig, id := signature(st)
-		e := old[p]
-		if e == nil || e.Sig != sig || e.identity != id {
-			if reader == nil {
-				reader = bufio.NewReaderSize(nil, 1<<20)
-			}
-			e, err = scanClaude(p, e, reader)
-			if err != nil {
-				if !os.IsNotExist(err) {
-					t.failed = err
-				}
+		o, ok := t.live[f]
+		if !ok || o.sig != sig || o.id != id {
+			o = claudeProcess{sig: sig, id: id}
+			b, err := os.ReadFile(f)
+			if err != nil || json.Unmarshal(b, &o) != nil {
 				continue
 			}
-			changed = true
 		}
-		cache[p] = e
-	}
-	t.files, t.cache = files, cache
-	if changed || len(cache) != len(old) {
-		if b, err := json.Marshal(cache); err == nil {
-			writeCache(cachePath, b)
+		live[f] = o
+		if pidAlive(o.Pid) {
+			running[o.SessionID] = true
 		}
 	}
+	t.live = live
+	return running
 }
 
 func (t *claudeTool) sessions(sel selection, refresh bool) ([]Session, error) {
 	if refresh || t.cache == nil {
 		t.refresh()
 	}
-	running := map[string]bool{}
-	for _, f := range t.glob("sessions/*.json") {
-		var o struct {
-			Pid       int    `json:"pid"`
-			SessionID string `json:"sessionId"`
-		}
-		if b, err := os.ReadFile(f); err == nil && json.Unmarshal(b, &o) == nil && pidAlive(o.Pid) {
-			running[o.SessionID] = true
-		}
+	if t.rows == nil || t.scope != sel.scope || !slices.Equal(t.ids, sel.ids) {
+		t.rows, t.scope, t.ids = t.selectRows(sel), sel.scope, sel.ids
 	}
+	running := t.running()
+	for i := range t.rows {
+		t.rows[i].Running = running[t.rows[i].ID]
+	}
+	return t.rows, t.failed
+}
 
-	var out []Session
+func (t *claudeTool) selectRows(sel selection) []Session {
+	n := len(t.files)
+	if sel.scope == namedSessions {
+		n = len(sel.ids)
+	}
+	out := make([]Session, 0, n)
 	for _, p := range t.files {
 		e := t.cache[p]
 		if e == nil { // 掃到一半不見了
@@ -371,12 +517,15 @@ func (t *claudeTool) sessions(sel selection, refresh bool) ([]Session, error) {
 		if title == "" {
 			title = e.First
 		}
-		dir := claudeDir(p)
+		dir := t.dirs[0]
+		if len(t.dirs) > 1 {
+			dir = claudeDir(p)
+		}
 		out = append(out, Session{Tool: "claude", ID: sid, Cwd: e.Cwd, Title: title, Name: e.Custom, First: e.First,
-			Updated: time.Unix(0, e.Sig[0]), Auto: e.auto(), Running: running[sid], Path: p, Rev: e.Sig[1],
+			Updated: time.Unix(0, e.Sig[0]), Auto: e.auto(), Path: p, Rev: e.Sig[1],
 			DataDir: dir, Env: homeEnv(t.home, "claude", claudeEnv, t.dirs, dir)})
 	}
-	return out, t.failed
+	return out
 }
 
 func (t *claudeTool) spoken(l []byte) (text string, at time.Time, final bool) {

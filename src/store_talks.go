@@ -1,16 +1,22 @@
 package src
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"iter"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -60,12 +66,23 @@ type talk struct {
 
 type historyFile struct {
 	path, mark string
-	said       map[string][]said // 對話 id → 舊到新
+	size       int64
+	seed       maphash.Seed
+	hash       uint64
+	complete   bool
+	rows       map[string]*historyRows
+}
+type historyRows struct {
+	pending [][2]int64
+	lines   int
+	said    []said
 }
 
 type storedReply struct {
 	mark string
 	last time.Time
+	sig  [2]int64
+	id   identity
 	reply
 }
 
@@ -89,12 +106,76 @@ func (t *talks) said(s Session) []said {
 		return s.Talk.said
 	}
 	if h := t.byDir[s.DataDir]; h != nil {
-		return h.said[s.ID]
+		if rows := h.rows[s.ID]; rows != nil {
+			if len(rows.pending) != 0 {
+				t.prepare([]Session{s})
+			}
+			return rows.said
+		}
 	}
 	return nil
 }
 
-// refresh 重讀有變過的歷史檔
+func (t *talks) prepare(sessions []Session) {
+	type task struct {
+		f     *os.File
+		id    string
+		r     *historyRows
+		spans [][2]int64
+	}
+	files := make(map[*historyFile]*os.File)
+	var work []task
+	for i := range sessions {
+		s := &sessions[i]
+		h := t.byDir[s.DataDir]
+		if h == nil || s.Talk != nil {
+			continue
+		}
+		r := h.rows[s.ID]
+		if r == nil || len(r.pending) == 0 {
+			continue
+		}
+		f, ok := files[h]
+		if !ok {
+			f, _ = os.Open(h.path)
+			if f != nil {
+				defer f.Close()
+			}
+			files[h] = f
+		}
+		if f != nil {
+			work = append(work, task{f, s.ID, r, r.pending})
+			r.pending = nil // 同一份歷史可能從不只一個帳號看到，只交給一個 worker
+		}
+	}
+	parallel(len(work), func(i int) {
+		j := work[i]
+		buf := tailBuffers.Get().(*tailBuffer)
+		defer tailBuffers.Put(buf)
+		dir := filepath.Dir(j.f.Name())
+		out := slices.Grow(j.r.said, j.r.lines)
+		j.r.lines = 0
+		for k, span := range j.spans {
+			start, size := span[0], span[1]
+			data := buf.data[:]
+			if size > int64(len(data)) {
+				data = make([]byte, size)
+			}
+			if _, err := j.f.ReadAt(data[:size], start); err != nil {
+				j.r.pending = j.spans[k:]
+				break
+			}
+			for line := range bytes.Lines(data[:size]) {
+				if id, msg := parseHistory(dir, line, buf.scratch[:]); id == j.id && msg.text != "" {
+					out = append(out, msg)
+				}
+			}
+		}
+		j.r.said = out
+	})
+}
+
+// refresh 先分出每段對話的位置。平常只看有名字的，不必解碼或保留整份歷史。
 func (t *talks) refresh() {
 	var wg sync.WaitGroup
 	for _, h := range t.history {
@@ -104,83 +185,235 @@ func (t *talks) refresh() {
 }
 
 func (h *historyFile) refresh() {
-	mark := fileMark(h.path)
-	if mark == h.mark {
-		return
-	}
-	raw, err := os.ReadFile(h.path)
+	f, err := os.Open(h.path)
 	if err != nil {
 		return
 	}
-	parts := make([]map[string][]said, min(8, runtime.NumCPU()))
-	var wg sync.WaitGroup
-	for i, chunk := range splitLines(raw, len(parts)) {
-		wg.Go(func() { parts[i] = parseHistory(filepath.Dir(h.path), chunk) })
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return
 	}
-	wg.Wait()
-	h.mark, h.said = mark, map[string][]said{}
-	for _, part := range parts {
-		for id, ss := range part {
-			h.said[id] = append(h.said[id], ss...)
-		}
+	sig, id := signature(f, st)
+	mark := stamp(sig, id)
+	if mark == h.mark && id != (identity{}) {
+		return
 	}
-}
-
-// splitLines 把檔案切成差不多大的幾塊，都切在換行上
-func splitLines(raw []byte, n int) [][]byte {
-	var out [][]byte
-	for size := len(raw)/n + 1; len(raw) > 0; {
-		end := len(raw)
-		if size < end {
-			if i := bytes.IndexByte(raw[size:], '\n'); i >= 0 {
-				end = size + i + 1
+	var sum maphash.Hash
+	var at int64
+	// 沒有檔案版本時，同長度也核對內容。從結尾續讀則還需要前一行已經寫完。
+	if h.mark != "" && (st.Size() == h.size || h.complete && st.Size() > h.size) {
+		sum.SetSeed(h.seed)
+		if n, err := io.CopyN(&sum, f, h.size); err == nil && n == h.size && sum.Sum64() == h.hash {
+			if n == st.Size() {
+				h.mark = mark
+				return
+			}
+			at = n
+		} else {
+			sum.Reset()
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return
 			}
 		}
-		out, raw = append(out, raw[:end]), raw[end:]
 	}
-	return out
+	if at == 0 {
+		h.rows = make(map[string]*historyRows)
+	}
+	stream := io.TeeReader(io.LimitReader(f, st.Size()-at), &sum)
+	r := bufio.NewReaderSize(stream, 64<<10)
+	for at < st.Size() {
+		line, err := r.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			first := bytes.Clone(line)
+			line, err = r.ReadBytes('\n')
+			line = append(first, line...)
+		}
+		if err != nil && (err != io.EOF || len(line) == 0) {
+			h.mark = ""
+			return
+		}
+		n := int64(len(line))
+		if id := historyID(line); len(id) != 0 {
+			rows := h.rows[string(id)]
+			if rows == nil {
+				rows = &historyRows{}
+				h.rows[string(id)] = rows
+			}
+			// 同一段對話常連續寫入好幾行，記成一次能讀完的一塊。
+			rows.lines++
+			k := len(rows.pending) - 1
+			if k >= 0 && rows.pending[k][0]+rows.pending[k][1] == at && rows.pending[k][1]+n <= int64(len(tailBuffer{}.data)) {
+				rows.pending[k][1] += n
+			} else {
+				rows.pending = append(rows.pending, [2]int64{at, n})
+			}
+		}
+		at += n
+		h.complete = line[len(line)-1] == '\n'
+	}
+	h.mark, h.size, h.seed, h.hash = mark, at, sum.Seed(), sum.Sum64()
+}
+
+// 常見的兩種 JSONL 欄位順序。其他順序、貼上的內容和跳脫過的 ID 交給完整 JSON 解碼。
+func codexHistory(line []byte) (id, ts, text []byte) {
+	rest, ok := bytes.CutPrefix(line, []byte(`{"session_id":"`))
+	if !ok || !bytes.HasSuffix(rest, []byte(`"}`)) {
+		return nil, nil, nil
+	}
+	id, rest, ok = bytes.Cut(rest[:len(rest)-1], []byte(`","ts":`))
+	if !ok || !simpleID(id) {
+		return nil, nil, nil
+	}
+	ts, text, ok = bytes.Cut(rest, []byte(`,"text":`))
+	if !ok || len(text) < 2 || text[0] != '"' || len(ts) == 0 || len(ts) > 19 {
+		return nil, nil, nil
+	}
+	for _, c := range ts {
+		if c < '0' || c > '9' {
+			return nil, nil, nil
+		}
+	}
+	return id, ts, text
+}
+
+func simpleID(id []byte) bool {
+	for _, c := range id {
+		if c < ' ' || c >= 0x7f || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return len(id) != 0
+}
+
+// 從雙引號開始找到整個 JSON 字串的長度，內容仍交給解碼器驗證。
+func quotedSize(b []byte) int {
+	for at := 1; at < len(b); {
+		i := bytes.IndexByte(b[at:], '"')
+		if i < 0 {
+			break
+		}
+		i += at
+		k := i
+		for k > 0 && b[k-1] == '\\' {
+			k--
+		}
+		if (i-k)%2 == 0 {
+			return i + 1
+		}
+		at = i + 1
+	}
+	return 0
+}
+
+func historyID(line []byte) []byte {
+	line = bytes.Trim(line, " \t\r\n")
+	// text 裡未跳脫的引號可能是後面還有其他欄位，包含重複的 ID。
+	if id, _, text := codexHistory(line); id != nil && quotedSize(text) == len(text) {
+		return id
+	}
+	const suffix = `,"sessionId":"`
+	if rest, ok := bytes.CutSuffix(line, []byte(`"}`)); ok {
+		if i := bytes.LastIndexByte(rest, '"'); i >= len(suffix)-1 && bytes.HasSuffix(rest[:i+1], []byte(suffix)) && simpleID(rest[i+1:]) {
+			return rest[i+1:]
+		}
+	}
+	var row struct {
+		SessionID string
+		ID        string `json:"session_id"`
+	}
+	if json.Unmarshal(line, &row) != nil {
+		return nil
+	}
+	if row.SessionID != "" {
+		return []byte(row.SessionID)
+	}
+	return []byte(row.ID)
+}
+
+func compactHistory(line, scratch []byte) (string, string, time.Time) {
+	line = bytes.Trim(line, " \t\r\n")
+	id, ts, text := codexHistory(line)
+	claude := id == nil
+	if claude {
+		rest, ok := bytes.CutPrefix(line, []byte(`{"display":`))
+		if !ok || !bytes.HasSuffix(rest, []byte(`"}`)) {
+			return "", "", time.Time{}
+		}
+		text, rest, _ = bytes.Cut(rest[:len(rest)-2], []byte(`,"pastedContents":{},"timestamp":`))
+		ts, rest, _ = bytes.Cut(rest, []byte(`,"project":`))
+		var project []byte
+		project, id, _ = bytes.Cut(rest, []byte(`,"sessionId":"`))
+		if !simpleID(id) || !jsontext.Value(project).IsValid() {
+			return "", "", time.Time{}
+		}
+	}
+	n, err := strconv.ParseInt(string(ts), 10, 64)
+	if err != nil || ts[0] < '1' || ts[0] > '9' {
+		return "", "", time.Time{}
+	}
+	msg, err := jsontext.AppendUnquote(scratch[:0], text)
+	if err != nil {
+		return "", "", time.Time{}
+	}
+	at := time.Unix(n, 0)
+	if claude {
+		at = time.UnixMilli(n)
+	}
+	return string(id), string(msg), at
 }
 
 // 斜線指令和「aise 名字」不算你說過的話
 var commandRe = pattern(`^/[\pL\pN_:-]+(\s.*)?$|^aise(\s|$)`)
 
-func parseHistory(dir string, raw []byte) map[string][]said {
-	out := map[string][]said{}
-	for l := range bytes.Lines(raw) {
-		var row struct { // 前三個是 claude，後三個是 codex
-			SessionID      string
-			Display        string
-			Timestamp      int64
-			ID             string `json:"session_id"`
-			Text           string
-			Ts             int64
-			PastedContents map[string]struct {
-				Content     *string
-				ContentHash string
-			}
-		}
-		if json.Unmarshal(l, &row) != nil {
-			continue
-		}
-		id, text, at := row.SessionID, row.Display, time.UnixMilli(row.Timestamp)
-		if id == "" {
-			id, text, at = row.ID, row.Text, time.Unix(row.Ts, 0)
-		}
-		for n, p := range row.PastedContents {
-			body := ""
-			if p.Content != nil {
-				body = *p.Content
-			} else if b, err := os.ReadFile(filepath.Join(dir, "paste-cache", p.ContentHash+".txt")); err == nil {
-				body = string(b)
-			}
-			text = replacePaste(text, n, body)
-		}
-		text = tidySaid(pasteRe().ReplaceAllString(text, tr("（貼上的內容）", "(pasted text)")))
-		if id != "" && text != "" && !commandRe().MatchString(text) {
-			out[id] = append(out[id], said{at, text})
+func isMessage(text string) bool {
+	return text != "" && !((text[0] == '/' || strings.HasPrefix(text, "aise")) && commandRe().MatchString(text))
+}
+
+func parseHistory(dir string, l, scratch []byte) (string, said) {
+	if id, text, at := compactHistory(l, scratch); id != "" {
+		return historySaid(id, text, at)
+	}
+	var row struct { // 前三個是 claude，後三個是 codex
+		SessionID      string
+		Display        string
+		Timestamp      int64
+		ID             string `json:"session_id"`
+		Text           string
+		Ts             int64
+		PastedContents map[string]struct {
+			Content     *string
+			ContentHash string
 		}
 	}
-	return out
+	if json.Unmarshal(l, &row) != nil {
+		return "", said{}
+	}
+	id, text, at := row.SessionID, row.Display, time.UnixMilli(row.Timestamp)
+	if id == "" {
+		id, text, at = row.ID, row.Text, time.Unix(row.Ts, 0)
+	}
+	for n, p := range row.PastedContents {
+		body := ""
+		if p.Content != nil {
+			body = *p.Content
+		} else if b, err := os.ReadFile(filepath.Join(dir, "paste-cache", p.ContentHash+".txt")); err == nil {
+			body = string(b)
+		}
+		text = replacePaste(text, n, body)
+	}
+	return historySaid(id, text, at)
+}
+
+func historySaid(id, text string, at time.Time) (string, said) {
+	if strings.Contains(text, "[Pasted text #") {
+		text = pasteRe().ReplaceAllString(text, tr("（貼上的內容）", "(pasted text)"))
+	}
+	text = tidySaid(text)
+	if id != "" && isMessage(text) {
+		return id, said{at, text}
+	}
+	return "", said{}
 }
 
 var pasteRe = pattern(`\[Pasted text #\d+(?: \+\d+ lines)?\]`)
@@ -206,37 +439,97 @@ func replacePaste(text, n, body string) string {
 }
 
 func tidySaid(s string) string {
-	s = strings.ReplaceAll(s, "```", " ")
-	return oneLine(anyLink().ReplaceAllString(s, "$1"))
+	return oneLine(linkLabels(strings.ReplaceAll(s, "```", " ")))
 }
 
-// linesBackward 從檔尾往前一行一行給
+type tailBuffer struct {
+	data    [32 << 10]byte
+	scratch [4096]byte
+	breaks  []int
+	spill   []byte
+}
+
+var tailBuffers = sync.Pool{New: func() any { return new(tailBuffer) }}
+
+// linesBackward 從檔尾往前一行一行給。傳出的切片只在該次迭代有效。
 func linesBackward(f io.ReaderAt, size int64) iter.Seq[[]byte] {
 	return func(yield func([]byte) bool) {
-		var rest []byte // 開頭還在前一塊的那一行
-		for end, block := size, int64(64<<10); end > 0; {
-			start := max(0, end-block)
-			buf := make([]byte, end-start, end-start+int64(len(rest)))
-			if n, _ := f.ReadAt(buf, start); int64(n) < end-start {
+		for _, line := range matchingLines(f, size, nil) {
+			if !yield(line) {
 				return
 			}
-			buf = append(buf, rest...)
-			for {
-				i := bytes.LastIndexByte(buf, '\n')
+		}
+	}
+}
+
+// 工具輸出一行可以有好幾 MB。先找標記，只有命中且跨區塊的行才需要拼起來。
+func matchingLines(f io.ReaderAt, size int64, marker []byte) iter.Seq2[int64, []byte] {
+	return func(yield func(int64, []byte) bool) {
+		block := tailBuffers.Get().(*tailBuffer)
+		defer tailBuffers.Put(block)
+		stop, matched := size, false
+		overlap := int64(max(0, len(marker)-1))
+		for end := size; end > 0; {
+			// 和下一塊重疊幾個字元，讓跨界的標記也找得到。
+			start := max(0, end-int64(len(block.data))+overlap)
+			buf := block.data[:min(size, end+overlap)-start]
+			if n, _ := f.ReadAt(buf, start); n < len(buf) {
+				return
+			}
+			body := buf[:end-start]
+			end = start
+			if !matched && !bytes.Contains(buf, marker) {
+				if i := bytes.IndexByte(body, '\n'); i >= 0 {
+					stop = start + int64(i)
+				}
+				continue
+			}
+			block.breaks = block.breaks[:0]
+			for i := 0; i < len(body); {
+				next := bytes.IndexByte(body[i:], '\n')
+				if next < 0 {
+					break
+				}
+				i += next + 1
+				block.breaks = append(block.breaks, i)
+			}
+			for i := len(block.breaks) - 1; i >= -1; i-- {
+				from := 0
+				if i >= 0 {
+					from = block.breaks[i]
+				}
+				matched = matched || bytes.Contains(buf[from:], marker)
+				if i < 0 && start > 0 {
+					break
+				}
+				pos := start + int64(from)
+				if matched && stop > 0 {
+					var line []byte
+					if stop-pos <= int64(len(buf)-from) {
+						line = buf[from : stop-start]
+					} else {
+						n := stop - pos
+						if n <= 64<<10 && int64(cap(block.spill)) < n {
+							block.spill = make([]byte, 64<<10)
+						}
+						if int64(cap(block.spill)) >= n {
+							line = block.spill[:n]
+						} else {
+							line = make([]byte, n)
+						}
+						if got, _ := f.ReadAt(line, pos); got < len(line) {
+							return
+						}
+					}
+					if !yield(pos, line) {
+						return
+					}
+				}
 				if i < 0 {
 					break
 				}
-				if !yield(buf[i+1:]) {
-					return
-				}
-				buf = buf[:i]
+				matched, stop, buf = false, pos-1, buf[:from-1]
 			}
-			if rest, end = buf, start; int64(len(rest)) >= block { // 一行就超過一塊：加大，免得同一行反覆搬
-				block *= 2
-			}
-		}
-		if len(rest) > 0 {
-			yield(rest)
 		}
 	}
 }
@@ -248,31 +541,50 @@ type speaker interface {
 
 // lastReply 從對話檔尾找它最後的回覆；last 是你最後一句的時間，比這早的就是舊的
 func lastReply(by speaker, path string, last time.Time) reply {
-	f, err := os.Open(path)
+	return (replyJob{by: by, path: path, last: last}).read().reply
+}
+
+func (j replyJob) read() storedReply {
+	out := storedReply{mark: j.path, last: j.last, reply: reply{state: replyUnread}}
+	f, err := os.Open(j.path)
 	if err != nil {
-		return reply{state: replyUnread}
+		return out
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return reply{state: replyUnread}
+		return out
+	}
+	out.sig, out.id = signature(f, st)
+	out.reply = j.indexed(f, out.sig, out.id)
+	return out
+}
+func (j replyJob) scan(f io.ReaderAt, size int64, loc *replyLocation) reply {
+	var marker []byte
+	switch j.by.(type) {
+	case *codexTool, *claudeTool:
+		marker = []byte(`"assistant"`)
 	}
 	var partial reply
-	for l := range linesBackward(f, st.Size()) {
-		text, at, final := by.spoken(l)
+	for pos, l := range matchingLines(f, size, marker) {
+		text, at, final := j.by.spoken(l)
 		if text == "" {
 			continue
 		}
-		fresh := !at.Before(last.Add(-time.Second))
+		fresh := !at.Before(j.last.Add(-time.Second))
 		switch {
-		case final && fresh:
-			return reply{text, at, replyDone, question(text)}
 		case !fresh && partial.text != "": // 已經回到你最後一句之前
 			return partial
 		case final:
-			return reply{text: text, at: at, state: replyStale}
+			r := reply{text: text, at: at, state: replyStale}
+			if fresh {
+				r.state = replyDone
+			}
+			loc.remember(pos, l, r)
+			return r
 		case fresh && partial.text == "":
 			partial = reply{text: text, at: at, state: replyPartial}
+			loc.remember(pos, l, partial)
 		}
 	}
 	return partial
@@ -289,8 +601,12 @@ type record struct {
 	}
 }
 
-func readRecord(l []byte) (r record, ok bool) {
-	return r, bytes.Contains(l, []byte(`"assistant"`)) && json.Unmarshal(l, &r) == nil
+func readRecord(l []byte) (record, bool) {
+	if !bytes.Contains(l, []byte(`"assistant"`)) {
+		return record{}, false
+	}
+	var r record
+	return r, json.Unmarshal(l, &r) == nil
 }
 
 func joinText(content []struct{ Type, Text string }) string {
@@ -304,43 +620,56 @@ func joinText(content []struct{ Type, Text string }) string {
 }
 
 type replyJob struct {
-	by   speaker
-	path string
-	last time.Time
+	by    speaker
+	path  string
+	last  time.Time
+	rules *askRules
+	index *replyIndex
 }
 
-// read 同時讀好幾段的回覆；檔案和你最後一句都沒變的沿用上次的。可以在背景跑
-func (j replyJob) read(old storedReply) storedReply {
-	mark := fileMark(j.path)
-	if old.mark == mark && old.last.Equal(j.last) {
-		return old
+func (r storedReply) fresh(path string, last time.Time) bool {
+	if r.mark != path || !r.last.Equal(last) || r.state == replyUnread {
+		return false
 	}
-	return storedReply{mark, j.last, lastReply(j.by, j.path, j.last)}
+	sig, id, ok := pathVersion(path)
+	return ok && sig == r.sig && id == r.id
 }
 
-func readReplies(jobs []replyJob, old []storedReply) []storedReply {
-	out := make([]storedReply, len(jobs))
-	var wg sync.WaitGroup
-	next := make(chan int)
-	for range min(len(jobs), runtime.NumCPU()) {
-		wg.Go(func() {
-			for i := range next {
-				out[i] = jobs[i].read(old[i])
-			}
-		})
-	}
-	for i := range jobs {
-		next <- i
-	}
-	close(next)
-	wg.Wait()
+func readReplies(jobs []replyJob, out []storedReply) []storedReply {
+	parallel(len(jobs), func(i int) { out[i] = jobs[i].read() })
 	return out
 }
 
+func parallel(n int, work func(int)) {
+	if n < 2 {
+		if n == 1 {
+			work(0)
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	var next atomic.Int64
+	for range min(n, 8, runtime.GOMAXPROCS(0)) {
+		wg.Go(func() {
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= n {
+					return
+				}
+				work(i)
+			}
+		})
+	}
+	wg.Wait()
+}
+
 func fileMark(path string) string {
-	st, err := os.Stat(path)
-	if err != nil {
+	sig, id, ok := pathVersion(path)
+	if !ok {
 		return "-"
 	}
-	return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
+	return stamp(sig, id)
+}
+func stamp(sig [2]int64, id identity) string {
+	return fmt.Sprintf("%d:%d:%d:%d:%d", sig[1], sig[0], id.Dev, id.Inode, id.Change)
 }

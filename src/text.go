@@ -1,6 +1,9 @@
 package src
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -56,27 +59,116 @@ func cells(s string) int {
 	return n
 }
 
-// plain 拿掉終端機畫不出來或寬度不一定的字元，換行留著
-func plain(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n' || r >= ' ' && r < 0x7f:
-			return r
-		case r == '\t' || r == '\r' || r == ' ' || r == ' ':
-			return ' '
-		case !unicode.IsGraphic(r), r >= 0xfe00 && r <= 0xfe0f, r >= 0x1f3fb && r <= 0x1f3ff: // 字形選擇符、膚色
-			return -1
+// plain 拿掉終端機畫不出來或寬度不一定的字元，換行留著。
+func plain(s string) string { return displayText(s, false) }
+
+func oneLine(s string) string { return displayText(s, true) }
+
+// [文字](網址) 和 ![文字](網址) 只保留文字。長段程式碼裡的中括號也只掃一次。
+func linkLabels(s string) string {
+	if !strings.Contains(s, "](") {
+		return s
+	}
+	var b strings.Builder
+	from := 0
+	for at := 0; at < len(s); {
+		open := strings.IndexByte(s[at:], '[')
+		if open < 0 {
+			break
 		}
-		return r
-	}, s)
+		open += at
+		close := strings.IndexByte(s[open+1:], ']')
+		if close < 0 {
+			break
+		}
+		close += open + 1
+		at = close + 1
+		if at == len(s) || s[at] != '(' {
+			continue
+		}
+		end := strings.IndexByte(s[at:], ')')
+		if end < 0 {
+			break
+		}
+		b.WriteString(strings.TrimSuffix(s[from:open], "!"))
+		b.WriteString(s[open+1 : close])
+		at += end + 1
+		from = at
+	}
+	if from == 0 {
+		return s
+	}
+	b.WriteString(s[from:])
+	return b.String()
 }
 
-func oneLine(s string) string { return strings.Join(strings.Fields(plain(s)), " ") }
+// 只有真的要轉換時才複製，直接寫入兩次轉換之間的整段原文。
+func displayText(s string, single bool) string {
+	var b strings.Builder
+	from, space := 0, single
+	for i := 0; i < len(s); {
+		if c := s[i]; c > ' ' && c < 0x7f {
+			i++
+			space = false
+			continue
+		} else if c == ' ' && !space || !single && c == '\n' {
+			i++
+			space = single
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if r >= 0x4e00 && r <= 0x9fff || r >= 0xff01 && r <= 0xff60 || r >= 0x3001 && r <= 0x303f {
+			i += n
+			space = false
+			continue
+		}
+		out := r
+		switch {
+		case r == '\t' || r == '\r' || r == '\u2028' || r == '\u2029':
+			out = ' '
+		case r != '\n' && r != ' ' && (!unicode.IsGraphic(r) || r >= 0xfe00 && r <= 0xfe0f || r >= 0x1f3fb && r <= 0x1f3ff):
+			out = -1
+		}
+		if single && out >= 0 {
+			if out == ' ' || out == '\n' || out > 0x7f && unicode.IsSpace(out) {
+				out = ' '
+				if space {
+					out = -1
+				}
+				space = true
+			} else {
+				space = false
+			}
+		}
+		if out != r || r == utf8.RuneError && n == 1 {
+			if b.Cap() == 0 {
+				b.Grow(len(s))
+			}
+			b.WriteString(s[from:i])
+			if out >= 0 {
+				b.WriteRune(out)
+			}
+			from = i + n
+		}
+		i += n
+	}
+	if from > 0 {
+		b.WriteString(s[from:])
+		s = b.String()
+	}
+	if single {
+		return strings.TrimSuffix(s, " ")
+	}
+	return s
+}
 
 // trim 截到 n 格，放不下就以 … 結尾
 func trim(s string, n int) string {
 	if n <= 0 {
 		return ""
+	}
+	if len(s) <= n {
+		return s
 	}
 	used, keep := 0, 0 // keep：留下 … 的位置時，最多能留到哪
 	for i, r := range s {
@@ -179,11 +271,15 @@ func wrap(src line, w int) []line {
 	type token struct{ run, from, to, cells int }
 	text := func(t token) string { return src[t.run].text[t.from:t.to] }
 	var out []line
-	var cur []token
+	var local [48]token
+	cur := local[:0]
 	var next glue
 	used := 0
 	flush := func(ts []token) {
 		var l line
+		if len(ts) != 0 {
+			l = make(line, 0, ts[len(ts)-1].run-ts[0].run+1)
+		}
 		for i, t := range ts {
 			if i > 0 && ts[i-1].run == t.run && ts[i-1].to == t.from { // 連著的併回同一段
 				last := &l[len(l)-1]
@@ -218,7 +314,8 @@ func wrap(src line, w int) []line {
 			}
 			flush(cur[:len(cur)-carry])
 			next = joined
-			cur = slices.Clone(cur[len(cur)-carry:])
+			copy(cur, cur[len(cur)-carry:])
+			cur = cur[:carry]
 			used = 0
 			for _, c := range cur {
 				used += c.cells
@@ -296,7 +393,6 @@ func pattern(src string) func() *regexp.Regexp {
 
 var (
 	linkRe    = pattern(`^!?\[([^\]]+)\]\([^)]+\)`)
-	anyLink   = pattern(`!?\[([^\]]*)\]\([^)]*\)`)
 	hrRe      = pattern(`^\s*([-*_]\s*){3,}$`)
 	headRe    = pattern(`^#+\s+(.*)`)
 	bulletRe  = pattern(`^(\s*)(?:[-*]|(\d+\.))\s+(.*)`)
@@ -305,8 +401,8 @@ var (
 )
 
 var (
-	askRe    = pattern(`[嗎吗呢][?？]|[?？][」』"”）)*]*\s*$`)
-	quotedRe = pattern("`[^`]*`|「[^」]*」|『[^』]*』|“[^”]*”|\\]\\([^)]*\\)|https?://[^\\s)）\\]】」』\"'，。！？；;<>]+")
+	askRe = pattern(`[嗎吗呢][?？]|[?？][」』"”）)*]*\s*$`)
+	urlRe = pattern("^https?://[^\\s)）\\]】」』\"'，。！？；;<>]+")
 	// 五語（EN / 繁 / 簡 / JP / KR）高頻無問號確認句
 	cueRe = pattern(strings.Join([]string{
 		// 中文（繁簡通用）
@@ -316,8 +412,11 @@ var (
 		`回(我|一句)`,
 		`你([選选]|[確确][認认]|看|[決决]定|填|[測测]|[試试])[^，,]{0,24}([後后]|好|完)[，,]?\s*我`,
 		`你[說说](一[聲声]|好|完)?[^，,。了]{0,10}[，,]?\s*我(再|立刻|[馬马]上|就[^沒没了]*$)|要我.{1,40}[嗎吗]`,
-		// 英文
+	}, "|"))
+	enCueRe = pattern(
 		`(?i:\b(your call|up to you|waiting (for|on) you|please (confirm|choose|pick|select|approve|specify|advise|reply|paste|share|provide)|confirm (before|how|which|whether|if you)|pick (one|an option)|choose (one|an option|between))\b|(^|[!,;:]\s*)(please\s+)?reply with\b)`,
+	)
+	otherCueRe = pattern(strings.Join([]string{
 		// 日文（句號疑問與等待回覆）
 		`(でしょうか|ですか|ますか|ましょうか)[。.]?$`,
 		`(指示|確認|返信|返答|回答)をお待ち(して)?います`,
@@ -353,19 +452,23 @@ var (
 		`(무엇을|뭘) 도와드릴까요[?？.]?$`,
 	}, "|"))
 	itemRe    = pattern(`^\s*([-*•]|\d+[.)])\s+`)
-	skipRe    = pattern(`^\s*(\||#|>)`)
 	hidePunct = strings.NewReplacer("?", "\ue000", "？", "\ue001", "。", "\ue002", "!", "\ue003", "！", "\ue004", ";", "\ue005", "；", "\ue006", ".", "\ue007")
 	showPunct = strings.NewReplacer("\ue000", "?", "\ue001", "？", "\ue002", "。", "\ue003", "!", "\ue004", "！", "\ue005", ";", "\ue006", "；", "\ue007", ".")
 )
 
 type askRules struct {
+	plan   string
+	key    int64
 	add    []*regexp.Regexp
 	ignore []*regexp.Regexp
 	bad    []string
 }
 
 func compileAskRules(cfg askConfig) *askRules {
-	r := &askRules{}
+	r := &askRules{plan: tr("計畫等你同意", "The plan needs your approval")}
+	data, _ := json.Marshal([]any{r.plan, cfg.Add, cfg.Ignore})
+	hash := sha256.Sum256(data)
+	r.key = int64(binary.LittleEndian.Uint64(hash[:]))
 	compile := func(src []string, dst *[]*regexp.Regexp) {
 		for _, s := range src {
 			if strings.TrimSpace(s) == "" {
@@ -384,11 +487,9 @@ func compileAskRules(cfg askConfig) *askRules {
 	return r
 }
 
-func (r *askRules) custom() bool { return r != nil && (len(r.add) > 0 || len(r.ignore) > 0) }
-
 func matchAny(res []*regexp.Regexp, a, b string) bool {
 	for _, re := range res {
-		if re.MatchString(a) || re.MatchString(b) {
+		if re.MatchString(a) || a != b && re.MatchString(b) {
 			return true
 		}
 	}
@@ -405,6 +506,77 @@ func maskQuoted(m string) string {
 	return hidePunct.Replace(m) + tail
 }
 
+// 引號、行內程式和 Markdown 連結都是成對的固定分隔符。先遮標點再切句，
+// 套用規則時把整段引文換成空引號。網址只在真的遇到 http 時才需要比對。
+func replaceQuoted(s string, mask bool) string {
+	var b strings.Builder
+	from := 0
+	var open [5]bool
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		start := i
+		i += size
+		var end string
+		var kind int
+		switch r {
+		case '`':
+			end, kind = "`", 0
+		case '「':
+			end, kind = "」", 1
+		case '『':
+			end, kind = "』", 2
+		case '“':
+			end, kind = "”", 3
+		case ']':
+			if !strings.HasPrefix(s[i:], "(") {
+				continue
+			}
+			i++
+			end, kind = ")", 4
+		case 'h':
+			if !strings.HasPrefix(s[i:], "ttp") {
+				continue
+			}
+			loc := urlRe().FindStringIndex(s[start:])
+			if loc == nil {
+				continue
+			}
+			i = start + loc[1]
+		default:
+			continue
+		}
+		if end != "" {
+			if open[kind] {
+				continue
+			}
+			n := strings.Index(s[i:], end)
+			if n < 0 {
+				open[kind] = true
+				continue
+			}
+			i += n + len(end)
+		}
+		out := "「」"
+		if mask {
+			out = maskQuoted(s[start:i])
+			if out == s[start:i] {
+				continue
+			}
+		}
+		if b.Cap() == 0 {
+			b.Grow(len(s))
+		}
+		b.WriteString(s[from:start])
+		b.WriteString(out)
+		from = i
+	}
+	if from == 0 {
+		return s
+	}
+	b.WriteString(s[from:])
+	return b.String()
+}
+
 // splitSentences 依中日韓句末標點或英文「. 」切句
 func splitSentences(l string) []string {
 	var out []string
@@ -412,7 +584,7 @@ func splitSentences(l string) []string {
 	for i := 0; i < len(l); {
 		r, n := utf8.DecodeRuneInString(l[i:])
 		end := i + n
-		split := strings.ContainsRune("。！？!?；;", r)
+		split := sentenceEnd(r)
 		if !split && r == '.' {
 			// 跳過緊接在句點後的閉合引號／括號，後面若是空白或行尾就斷句
 			j := end
@@ -430,7 +602,7 @@ func splitSentences(l string) []string {
 		if split {
 			for end < len(l) {
 				cr, cn := utf8.DecodeRuneInString(l[end:])
-				if !strings.ContainsRune("。！？!?；;」』”）\"'*`)", cr) {
+				if !sentenceEnd(cr) && !strings.ContainsRune("」』”）\"'*`)", cr) {
 					break
 				}
 				end += cn
@@ -449,6 +621,14 @@ func splitSentences(l string) []string {
 	return out
 }
 
+func sentenceEnd(r rune) bool {
+	switch r {
+	case '。', '！', '？', '!', '?', '；', ';':
+		return true
+	}
+	return false
+}
+
 func question(reply string) string { return (*askRules)(nil).question(reply) }
 
 // 使用者自己的規則看結尾幾行。要你做的事常寫在前面，後面再補幾行說明；內建規則是給所有人用的，只看最後兩三行
@@ -457,47 +637,148 @@ const askLines = 8
 // closing 是回覆的結尾，最多 n 行。程式碼、表格、標題、引用不算
 func closing(reply string, n int) []string {
 	fence := false
-	var ls []string
+	ls := make([]string, 0, n)
 	for l := range strings.SplitSeq(reply, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+		trimmed := strings.TrimSpace(l)
+		if strings.HasPrefix(trimmed, "```") {
 			fence = !fence
-		} else if !fence && strings.TrimSpace(l) != "" && !skipRe().MatchString(l) {
+		} else if !fence && trimmed != "" {
+			switch strings.TrimLeft(l, " \t\r\n\f")[0] {
+			case '|', '#', '>':
+				continue
+			}
+			if len(ls) == n {
+				ls = ls[:copy(ls, ls[1:])]
+			}
 			ls = append(ls, l)
 		}
 	}
-	return ls[max(0, len(ls)-n):]
+	return ls
+}
+
+// 英文句型都有一個固定的字後接半形空白。略過夾著 API 名稱和路徑的非英文句子。
+func englishCandidate(s string) bool {
+	for i := strings.IndexByte(s, ' '); i >= 0; {
+		ends := func(w string) bool { return i >= len(w) && strings.EqualFold(s[i-len(w):i], w) }
+		if i >= 2 {
+			switch s[i-1] | 32 {
+			case 'r':
+				if ends("your") {
+					return true
+				}
+			case 'p':
+				if ends("up") {
+					return true
+				}
+			case 'g':
+				if ends("waiting") {
+					return true
+				}
+			case 'e':
+				if ends("please") || ends("choose") {
+					return true
+				}
+			case 'm':
+				if ends("confirm") {
+					return true
+				}
+			case 'k':
+				if ends("pick") {
+					return true
+				}
+			case 'y':
+				if ends("reply") {
+					return true
+				}
+			case 't':
+				if ends("let") {
+					return true
+				}
+			}
+		}
+		n := strings.IndexByte(s[i+1:], ' ')
+		if n < 0 {
+			break
+		}
+		i += 1 + n
+	}
+	// Unicode 簡單摺疊的長 s 和 Kelvin 符號會對應到 ASCII。
+	return strings.Contains(s, "ſ") || strings.Contains(s, "K")
+}
+
+// 先看各組規則必有的字，再跑完整的比對。英文各句一律有空格。
+func cue(s string) bool {
+	if (strings.Contains(s, "你") || strings.Contains(s, "要不") || strings.Contains(s, "要我") || strings.Contains(s, "回我") || strings.Contains(s, "回一句")) && cueRe().MatchString(s) {
+		return true
+	}
+	if englishCandidate(s) && (enCueRe().MatchString(s) || enSoftCueRe().MatchString(s) && !enOfferRe().MatchString(s)) {
+		return true
+	}
+	// 日文和韓文句型都含平假名或韓文字。
+	jk := strings.IndexFunc(s, func(r rune) bool {
+		return r >= 0x3040 && r <= 0x309f || r >= 0xac00 && r <= 0xd7af
+	}) >= 0
+	return jk && otherCueRe().MatchString(s) ||
+		(jk || strings.Contains(s, "我")) && cjkSoftCueRe().MatchString(s) && !cjkOfferRe().MatchString(s)
+}
+
+func hasQuote(s string) bool {
+	return strings.Contains(s, "`") || strings.Contains(s, "「") || strings.Contains(s, "『") ||
+		strings.Contains(s, "“") || strings.Contains(s, "](") || strings.Contains(s, "http")
 }
 
 // question 找它最後在問你的那一句，沒有就是空字串
 func (r *askRules) question(reply string) string {
-	n := 3
-	if r != nil && len(r.add) > 0 {
+	n, own := 3, r != nil && len(r.add) > 0
+	if own {
 		n = askLines
 	}
 	ls := closing(reply, n)
 	if len(ls) > 0 && strings.TrimSpace(ls[len(ls)-1]) == "</proposed_plan>" { // codex 計畫模式寫完計畫會停下來
-		ask := tr("計畫等你同意", "The plan needs your approval")
-		if r != nil && matchAny(r.ignore, "</proposed_plan>", ask) {
+		if r == nil {
+			return tr("計畫等你同意", "The plan needs your approval")
+		}
+		if matchAny(r.ignore, "</proposed_plan>", r.plan) {
 			return ""
 		}
-		return ask
+		return r.plan
 	}
 	for k := range ls {
-		l := strings.TrimSpace(itemRe().ReplaceAllString(ls[len(ls)-1-k], ""))
-		l = quotedRe().ReplaceAllStringFunc(l, maskQuoted)
+		l := ls[len(ls)-1-k]
+		if loc := itemRe().FindStringIndex(l); loc != nil {
+			l = l[loc[1]:]
+		}
+		l = strings.TrimSpace(l)
+		quoted := hasQuote(l)
+		if quoted {
+			l = replaceQuoted(l, true)
+		}
 		asked, hinted := "", ""
 		for _, s := range splitSentences(l) {
-			shown := strings.TrimSpace(showPunct.Replace(s))
-			bare := strings.TrimSpace(emphasis.Replace(quotedRe().ReplaceAllString(shown, "「」")))
+			ask := k < 3 && (strings.Contains(s, "?") || strings.Contains(s, "？")) && askRe().MatchString(s)
+			if !ask && (k >= 2 && !own || asked != "") {
+				continue
+			}
+			shown := s
+			if strings.Contains(s, "\xee\x80") {
+				shown = showPunct.Replace(s)
+			}
+			bare := shown
+			if quoted && hasQuote(shown) {
+				bare = replaceQuoted(shown, false)
+			}
+			if strings.Contains(bare, "**") || strings.Contains(bare, "`") {
+				bare = strings.TrimSpace(emphasis.Replace(bare))
+			}
+			if !ask && (k >= 2 || !cue(bare)) && (r == nil || !matchAny(r.add, shown, bare)) {
+				continue
+			}
 			if greetRe().MatchString(bare) || r != nil && matchAny(r.ignore, shown, bare) {
 				continue
 			}
-			if k < 3 && askRe().MatchString(s) {
+			if ask {
 				asked = shown
-			} else if k < 2 && (cueRe().MatchString(bare) ||
-				cjkSoftCueRe().MatchString(bare) && !cjkOfferRe().MatchString(bare) ||
-				enSoftCueRe().MatchString(bare) && !enOfferRe().MatchString(bare)) ||
-				r != nil && matchAny(r.add, shown, bare) {
+			} else {
 				hinted = shown
 			}
 		}

@@ -328,6 +328,6 @@ func (d *desk) paintSummary(f *frame, y int) {
 	default:
 		tell, ink = c.reply.opening(), inkBody
 	}
-	tell = anyLink().ReplaceAllString(tell, "$1")
+	tell = linkLabels(tell)
 	put(y+3, line{{text: padRight(c.s.Tool, 8), ink: inkTool, color: lookOf(c.s.Tool).ink, bold: true, mute: true}, stamp(c.reply.at), {text: trim(tell, room), ink: ink}})
 }

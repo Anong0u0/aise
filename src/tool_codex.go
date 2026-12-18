@@ -43,7 +43,7 @@ func newCodexTool(home string, dirs []string) *codexTool {
 		db := codexDB(home, dir)
 		homes, paths = append(homes, codexHome{dir, realPath(dir), realPath(db), homeEnv(home, "codex", codexEnv, dirs, dir)}), append(paths, db)
 	}
-	t := &codexTool{procs: codexProcs}
+	t := &codexTool{}
 	for _, path := range distinct(paths) {
 		t.stores = append(t.stores, &codexStore{path: path, real: realPath(path), homes: homes})
 	}
@@ -118,22 +118,36 @@ func (t *codexTool) sessions(sel selection, refresh bool) ([]Session, error) {
 		if err != nil && failed == nil {
 			failed = fmt.Errorf("%s: %w", shortPath(st.path), err)
 		}
-		for _, s := range rows {
-			home := st.owner(s.Path)
-			if home.db != st.real { // 複製來的資料列，原檔刪掉不會更新這份資料庫的快取
-				if _, err := os.Stat(s.Path); err != nil {
-					continue
-				}
+		if len(st.homes) == 1 {
+			// 單一帳號不需篩掉其他資料庫的副本，Hub 合併前直接使用這批。
+			out = rows
+			home := st.homes[0]
+			for i := range out {
+				out[i].DataDir, out[i].Env, out[i].Running = home.dir, home.env, false
 			}
-			s.DataDir, s.Env = home.dir, home.env
-			out = append(out, s)
+		} else {
+			out = slices.Grow(out, len(rows))
+			for _, s := range rows {
+				home := st.owner(s.Path)
+				if home.db != st.real { // 複製來的資料列，原檔刪掉不會更新這份資料庫的快取
+					if _, err := os.Stat(s.Path); err != nil {
+						continue
+					}
+				}
+				s.DataDir, s.Env = home.dir, home.env
+				out = append(out, s)
+			}
 		}
 		if sel.scope < browseSessions && st.db.conn != nil && st.db.selection.scope < browseSessions {
 			partial = append(partial, st)
 		}
 	}
 	if len(out) > 0 {
-		markCodexRunning(out, t.procs(), partial...)
+		procs := t.procs
+		if procs == nil {
+			procs = func() []codexProc { return codexProcs(sel.procs) }
+		}
+		markCodexRunning(out, procs(), partial...)
 	}
 	return out, failed
 }
@@ -191,7 +205,29 @@ func (t *codexStore) rows(sel selection) ([]Session, error) {
 		first = "''"
 	}
 	filter, args, prior := db.queryRange(sel, "id", codexHuman)
-	query := "SELECT id,cwd," + title + "," + first + ",source,updated_at,coalesce(updated_at_ms,0),rollout_path FROM threads WHERE archived=0" + filter
+	out := prior
+	if sel.scope >= browseSessions {
+		// Session 很大。全量查詢先用 archived 索引計數，免得擴容時反覆搬動整批。
+		var n int
+		if db.conn.QueryRowContext(context.Background(), "SELECT count(*) FROM threads WHERE archived=0").Scan(&n) == nil && n > cap(out) {
+			out = make([]Session, len(prior), n)
+			copy(out, prior)
+		}
+	}
+	var s Session
+	var message sql.NullString
+	var source string
+	var sec, ms int64
+	columns := "id,cwd," + title + ",updated_at,coalesce(updated_at_ms,0)"
+	values := []any{&s.ID, &s.Cwd, &s.Title, &sec, &ms, &message, &source, &s.Path}
+	if sel.scope == exportSessions && len(t.homes) == 1 {
+		// 單帳號匯出不用判斷檔案屬於誰。和掃進 string 一樣略過 NULL。
+		filter += " AND source IS NOT NULL AND rollout_path IS NOT NULL"
+		values = values[:5]
+	} else {
+		columns += "," + first + ",source,rollout_path"
+	}
+	query := "SELECT " + columns + " FROM threads WHERE archived=0" + filter
 	rows, err := db.conn.QueryContext(context.Background(), query, args...)
 	if err != nil { // codex 0.144 以前沒有 name 欄
 		rows, err = db.conn.QueryContext(context.Background(), strings.ReplaceAll(query, codexTitle, "title"), args...)
@@ -200,27 +236,34 @@ func (t *codexStore) rows(sel selection) ([]Session, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	out := prior
+	var vscode []int
 	var failed error
 	for rows.Next() {
-		var s Session
-		var message sql.NullString
-		var source string
-		var sec, ms int64
-		if err := rows.Scan(&s.ID, &s.Cwd, &s.Title, &message, &source, &sec, &ms, &s.Path); err != nil {
+		if err := rows.Scan(values...); err != nil {
 			failed = err
 			continue
 		}
 		s.First = message.String
-		if !message.Valid {
+		if !message.Valid && sel.scope != exportSessions {
 			s.First = s.Title
 		}
-		s.Tool, s.Cwd = "codex", plainDir(s.Cwd)
+		s.Tool, s.Cwd, s.key = "codex", plainDir(s.Cwd), "codex:"+s.ID
 		s.Updated = codexTime(sec, ms)
 		s.Rev = s.Updated.UnixMilli()
-		s.Auto = sel.scope != exportSessions && codexAuto(source, s.Path)
+		s.Auto = false
+		if sel.scope != exportSessions {
+			if source == "vscode" {
+				vscode = append(vscode, len(out))
+			} else {
+				s.Auto = codexAuto(source, s.Path)
+			}
+		}
 		out = append(out, s)
 	}
+	parallel(len(vscode), func(i int) {
+		s := &out[vscode[i]]
+		s.Auto = codexAuto("vscode", s.Path)
+	})
 	if err := rows.Err(); err != nil {
 		failed = err
 	}
@@ -268,7 +311,7 @@ func markCodexRunning(ss []Session, procs []codexProc, partial ...*codexStore) {
 	if len(procs) == 0 {
 		return
 	}
-	ids := map[string]bool{}
+	ids := make(map[string]bool, len(ss))
 	latest := map[string]*Session{}
 	for i, s := range ss {
 		ids[s.ID] = true

@@ -184,7 +184,7 @@ func findFiles(home, cli string, list []acpSession) string {
 	}
 	likeBudget := scanLimit{depth: 6, entries: 5000, deadline: time.Now().Add(2 * time.Second)}
 	for _, dir := range like {
-		if len(transcriptsWithLimit(dir, ids, &likeBudget)) > 0 {
+		if len(transcriptsWithLimit(dir, ids, nil, &likeBudget)) > 0 {
 			return "~" + strings.TrimPrefix(dir, home)
 		}
 	}
@@ -193,7 +193,7 @@ func findFiles(home, cli string, list []acpSession) string {
 		if otherBudget.exhausted() {
 			break
 		}
-		if len(transcriptsWithLimit(dir, ids, &otherBudget)) > 0 {
+		if len(transcriptsWithLimit(dir, ids, nil, &otherBudget)) > 0 {
 			return "~" + strings.TrimPrefix(dir, home)
 		}
 	}

@@ -1,7 +1,6 @@
 package src
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
 type Session struct {
+	key     string
 	Tool    string
 	ID      string
 	Cwd     string
@@ -32,11 +33,18 @@ type Session struct {
 	Talk    *talk     // 內容；nil 是還要另外讀(claude、codex)
 }
 
-func (s Session) Key() string { return s.Tool + ":" + s.ID }
+func (s Session) Key() string {
+	if s.key != "" {
+		return s.key
+	}
+	return s.Tool + ":" + s.ID
+}
 
 type Hub struct {
 	home     string
 	conf     config
+	askRule  *askRules
+	index    *replyIndex
 	dirs     map[string][]string // claude、codex 放對話的資料夾
 	tools    []tool
 	names    map[string]string
@@ -54,8 +62,12 @@ type toolError struct {
 }
 
 func NewHub(home string) *Hub {
-	h := &Hub{home: home}
-	h.conf, _ = readConfig(home) // 寫壞的在 main 就擋下了
+	cfg, _ := readConfig(home) // 寫壞的在 main 就擋下了
+	return newHub(home, cfg)
+}
+
+func newHub(home string, cfg config) *Hub {
+	h := &Hub{home: home, conf: cfg}
 	h.dirs = map[string][]string{
 		"claude": dataHomes(home, "claude", claudeEnv, "projects", h.conf.Folders["claude"]),
 		"codex":  dataHomes(home, "codex", codexEnv, "sessions", h.conf.Folders["codex"]),
@@ -211,9 +223,10 @@ func merge(all []Session) []Session {
 	at := make(map[string]int, len(all))
 	out := all[:0]
 	for _, s := range all {
-		i, ok := at[s.Key()]
+		s.key = s.Key()
+		i, ok := at[s.key]
 		if !ok {
-			at[s.Key()] = len(out)
+			at[s.key] = len(out)
 			out = append(out, s)
 			continue
 		}
@@ -264,10 +277,11 @@ func (h *Hub) load(scope loadScope, refresh bool) {
 		h.readSaved()
 	}
 	lists, errs := make([][]Session, len(h.tools)), make([]error, len(h.tools))
+	procs := new(processList)
 	var wg sync.WaitGroup
 	for i, t := range h.tools {
 		wg.Go(func() {
-			lists[i], errs[i] = t.sessions(selection{scope: scope, ids: namedIDs(h.names, t.name())}, refresh)
+			lists[i], errs[i] = t.sessions(selection{scope: scope, ids: namedIDs(h.names, t.name()), rules: h.askRule, procs: procs}, refresh)
 		})
 	}
 	wg.Wait()
@@ -285,8 +299,13 @@ func (h *Hub) load(scope loadScope, refresh bool) {
 		}
 		return ignored || scope < browseSessions && (scope == namedSessions || s.Auto) && h.DisplayName(s) == ""
 	})
-	slices.SortFunc(out, func(a, b Session) int { // 時間相同的也要有固定順序，不然每次重讀都會換位置
-		return cmp.Or(b.Updated.Compare(a.Updated), cmp.Compare(a.Key(), b.Key()))
+	// 直接比較位置，避免每次比較複製兩筆 Session。時間相同的也要有固定順序。
+	sort.Slice(out, func(i, j int) bool {
+		a, b := &out[i], &out[j]
+		if at := a.Updated.Compare(b.Updated); at != 0 {
+			return at > 0
+		}
+		return a.key < b.key
 	})
 	h.Sessions = out
 	h.scope = scope

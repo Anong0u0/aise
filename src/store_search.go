@@ -3,6 +3,7 @@ package src
 import (
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 )
@@ -80,13 +81,15 @@ func (t *searchTerm) around(left, right string) bool {
 }
 
 func (t *searchTerm) contains(s string) bool {
-	if strings.Contains(s, t.text) {
-		return true
-	}
 	if t.replacement {
 		return strings.Contains(strings.ToLower(s), t.text)
 	}
-	if len(t.before)+len(t.after) == 0 && len(t.anchors) == 1 {
+	if len(t.before)+len(t.after) == 0 {
+		for _, anchor := range t.anchors {
+			if strings.Contains(s, anchor) {
+				return true
+			}
+		}
 		return false
 	}
 	budget := len(s)
@@ -110,4 +113,28 @@ func (t *searchTerm) contains(s string) bool {
 		}
 	}
 	return false
+}
+
+func (d *desk) rank(cs []*convo) bool {
+	const chunk = 24
+	var changed atomic.Bool
+	score := func(part []*convo) {
+		diff := false
+		for _, c := range part {
+			if rank := c.hit(d.terms); rank != c.rank {
+				c.rank, diff = rank, true
+			}
+		}
+		if diff {
+			changed.Store(true)
+		}
+	}
+	if len(cs) < 256 {
+		score(cs)
+	} else {
+		parallel((len(cs)+chunk-1)/chunk, func(i int) {
+			score(cs[i*chunk : min((i+1)*chunk, len(cs))])
+		})
+	}
+	return changed.Load()
 }

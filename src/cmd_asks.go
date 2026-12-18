@@ -30,8 +30,10 @@ func asks(home, file string, out io.Writer) error {
 	if note := hub.unreadNote(""); note != "" {
 		fmt.Fprintln(os.Stderr, "aise:", note)
 	}
-	jobs, stored := d.jobs(d.pending)
-	d.answers(d.pending, readReplies(jobs, stored))
+	batch := d.pending
+	d.pending = nil
+	jobs, stored := d.jobs(batch)
+	d.answers(batch, readReplies(jobs, stored))
 	convos := slices.DeleteFunc(slices.Clone(d.convos), func(c *convo) bool {
 		return c.s.Auto || c.s.Running || c.reply.state != replyDone // 開著的可能就是正在討論規則的那段
 	})
@@ -78,9 +80,7 @@ func asks(home, file string, out io.Writer) error {
 	with := func(add, ignore []string) []string {
 		rules := compileAskRules(askConfig{Add: slices.Concat(now.Add, add), Ignore: slices.Concat(now.Ignore, ignore)})
 		asks := make([]string, len(convos))
-		for i, c := range convos {
-			asks[i] = rules.question(c.reply.text)
-		}
+		parallel(len(convos), func(i int) { asks[i] = rules.question(convos[i].reply.text) })
 		return asks
 	}
 	next := with(more.Add, more.Ignore)

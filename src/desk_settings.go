@@ -160,8 +160,8 @@ func (d *desk) settings() []settingGroup {
 		dayOpts = append(dayOpts, fmt.Sprintf(tr("%d 天", "%dd"), askDays))
 	}
 	askNote := ""
-	if d.askRule != nil && len(d.askRule.bad) > 0 {
-		askNote = fmt.Sprintf(tr("自訂規則有 %d 條語法錯誤", "%d invalid custom rule(s)"), len(d.askRule.bad))
+	if r := d.hub.askRule; r != nil && len(r.bad) > 0 {
+		askNote = fmt.Sprintf(tr("自訂規則有 %d 條語法錯誤", "%d invalid custom rule(s)"), len(r.bad))
 	} else if len(conf.Ask.Add) > 0 || len(conf.Ask.Ignore) > 0 {
 		askNote = fmt.Sprintf(tr("自訂規則 +%d / -%d", "custom +%d / -%d"), len(conf.Ask.Add), len(conf.Ask.Ignore))
 	}
@@ -949,6 +949,8 @@ func (d *desk) switchLanguage() tea.Cmd {
 	english = !english
 	d.hub.conf.Lang = tr("zh", "en")
 	d.save("lang", d.hub.conf.Lang)
+	d.hub.askRule = compileAskRules(d.hub.conf.Ask)
+	clear(d.talks.replies)
 	for _, h := range d.talks.history { // 「貼上幾行」寫在裡面
 		h.mark = ""
 	}

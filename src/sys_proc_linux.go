@@ -7,30 +7,80 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
 
-func fileID(st os.FileInfo) identity {
-	id := st.Sys().(*syscall.Stat_t)
+func fileID(_ *os.File, st os.FileInfo) identity {
+	return statID(st.Sys().(*syscall.Stat_t))
+}
+
+func statID(id *syscall.Stat_t) identity {
 	return identity{id.Dev, id.Ino, id.Ctim.Nano()}
 }
 
+// 掃描數千份檔案時只取版本，省去每份 os.FileInfo 的配置。
+func pathVersion(path string) ([2]int64, identity, bool) {
+	var st syscall.Stat_t
+	if syscall.Stat(path, &st) != nil {
+		return [2]int64{}, identity{}, false
+	}
+	return [2]int64{st.Mtim.Nano(), st.Size}, statID(&st), true
+}
+
 func pidAlive(pid int) bool {
-	_, err := os.Stat("/proc/" + strconv.Itoa(pid))
-	return pid > 0 && err == nil
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || err == syscall.EPERM
+}
+
+// 每次載入只走訪一次 /proc，下一次刷新再重新判斷。
+type processList struct {
+	once       sync.Once
+	agy, codex []string
+}
+
+func processes(lists []*processList) *processList {
+	p := new(processList)
+	if len(lists) > 0 && lists[0] != nil {
+		p = lists[0]
+	}
+	p.once.Do(func() {
+		d, err := os.Open("/proc")
+		if err != nil {
+			return
+		}
+		names, _ := d.Readdirnames(-1)
+		d.Close()
+		for _, name := range names {
+			if name[0] < '0' || name[0] > '9' {
+				continue
+			}
+			dir := "/proc/" + name
+			exe, err := os.Readlink(dir + "/exe")
+			if err != nil {
+				continue
+			}
+			switch base := filepath.Base(exe); {
+			case base == "codex":
+				p.codex = append(p.codex, dir)
+			case strings.HasPrefix(base, "agy"): // 更新後可能是 agy.N.old 或 "agy (deleted)"
+				p.agy = append(p.agy, dir)
+			}
+		}
+	})
+	return p
 }
 
 // agyRunning 找開著 presence/<id>.lock 的 agy 程序。
 // 不讀 /proc/locks：讀它要等 RCU，閒置一陣子後第一次讀常卡 20~40ms
-func agyRunning(presence string) map[string]bool {
+func agyRunning(presence string, lists ...*processList) map[string]bool {
 	presence = realPath(presence)
 	out := map[string]bool{}
-	dirs, _ := filepath.Glob("/proc/[0-9]*")
-	for _, d := range dirs {
-		if exe, err := os.Readlink(d + "/exe"); err != nil || !strings.HasPrefix(filepath.Base(exe), "agy") { // 執行中被更新換掉的會變成 agy.N.old 或 "agy (deleted)"
-			continue
-		}
+	for _, d := range processes(lists).agy {
 		fds, _ := os.ReadDir(d + "/fd")
 		for _, fd := range fds {
 			if p, err := os.Readlink(d + "/fd/" + fd.Name()); err == nil && filepath.Dir(p) == presence {
@@ -42,22 +92,20 @@ func agyRunning(presence string) map[string]bool {
 }
 
 // codexProcs 列出 codex 本體程序(不含 app-server daemon)
-func codexProcs() []codexProc {
+func codexProcs(lists ...*processList) []codexProc {
+	dirs := processes(lists).codex
+	if len(dirs) == 0 {
+		return nil
+	}
 	bootTime := int64(0)
 	if b, err := os.ReadFile("/proc/stat"); err == nil {
-		for _, line := range strings.Split(string(b), "\n") {
-			if v, ok := strings.CutPrefix(line, "btime "); ok {
-				bootTime, _ = strconv.ParseInt(v, 10, 64)
-			}
+		if _, rest, ok := bytes.Cut(b, []byte("\nbtime ")); ok {
+			v, _, _ := bytes.Cut(rest, []byte("\n"))
+			bootTime, _ = strconv.ParseInt(string(v), 10, 64)
 		}
 	}
-	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	var out []codexProc
 	for _, d := range dirs {
-		exe, err := os.Readlink(d + "/exe")
-		if err != nil || filepath.Base(exe) != "codex" {
-			continue
-		}
 		raw, _ := os.ReadFile(d + "/cmdline")
 		args := strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
 		if slices.Contains(args, "app-server") {

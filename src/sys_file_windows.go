@@ -1,6 +1,7 @@
 package src
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -15,7 +16,50 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func fileID(os.FileInfo) identity { return identity{} }
+// 同一個計時刻度內覆寫，長度、修改時間都可能不變。讀檔案自己的更新序號。
+func fileID(f *os.File, st os.FileInfo) identity {
+	if st.IsDir() {
+		return identity{} // 目錄仍列出檔名
+	}
+	var record struct {
+		_ [0]uint64 // USN_RECORD 要 8 位元組對齊
+		b [1024]byte
+	}
+	var n uint32
+	b := record.b[:]
+	if windows.DeviceIoControl(windows.Handle(f.Fd()), windows.FSCTL_READ_FILE_USN_DATA, nil, 0, &b[0], uint32(len(b)), &n, nil) != nil || n < 32 {
+		return identity{}
+	}
+	// V2 用 64 位元檔號，V3 用 128 位元；檔號、父目錄檔號後面才是 USN。
+	order := binary.LittleEndian
+	var id identity
+	switch order.Uint16(b[4:]) {
+	case 2:
+		id = identity{Inode: order.Uint64(b[8:]), Change: int64(order.Uint64(b[24:]))}
+	case 3:
+		if n >= 48 {
+			id = identity{Dev: order.Uint64(b[16:]), Inode: order.Uint64(b[8:]), Change: int64(order.Uint64(b[40:]))}
+		}
+	}
+	if id.Change == 0 {
+		return identity{}
+	}
+	return id
+}
+
+func pathVersion(path string) ([2]int64, identity, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return [2]int64{}, identity{}, false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return [2]int64{}, identity{}, false
+	}
+	sig, id := signature(f, st)
+	return sig, id, true
+}
 
 func lockFile(f *os.File) error {
 	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, math.MaxUint32, math.MaxUint32, new(windows.Overlapped))
