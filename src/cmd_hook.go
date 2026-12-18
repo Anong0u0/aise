@@ -6,47 +6,33 @@ import (
 	"io"
 	"os"
 	"strings"
+
+	"github.com/Anong0u0/aise/src/startup"
 )
 
 // UserPromptSubmit 在交給模型前攔下命名句。agy 的 PreInvocation 收到時，這句已經進入對話。
-func Hook(home, tool string, in io.Reader, stdout, stderr io.Writer) int {
-	var p struct {
-		SessionID          string `json:"session_id"`
-		Prompt             string `json:"prompt"`
-		TranscriptPath     string `json:"transcript_path"`
-		HookEventName      string
-		ConversationID     string
-		RootConversationID string
-		LastUserInput      string
-		InvocationNum      int
-		Transcript         string `json:"transcriptPath"`
-	}
-	if json.NewDecoder(in).Decode(&p) != nil {
+func Hook(home, cli string, in io.Reader, stdout, stderr io.Writer) int {
+	return applyNaming(home, cli, startup.ReadHook(cli, in), stdout, stderr)
+}
+
+func applyNaming(home, cli string, p *startup.Naming, stdout, stderr io.Writer) int {
+	if p == nil || p.Pre && agyAnswered(p.Transcript) {
 		return 0
 	}
-	pre := tool == "agy" && p.HookEventName == "PreInvocation"
-	if pre {
-		if p.RootConversationID != "" && p.RootConversationID != p.ConversationID {
-			return 0
-		}
-		p.SessionID, p.Prompt = p.ConversationID, p.LastUserInput
+	h := &Hub{home: home, tools: []tool{&claudeTool{}}}
+	if p.Name == "" {
+		h.names, h.err = readMap[string](h.namesPath())
 	}
-	name, ok := namePrompt(p.Prompt)
-	if !ok || pre && agyAnswered(p.Transcript) {
-		return 0
-	}
-	h := NewHub(home)
-	defer h.Close()
-	msg := nameSession(h, Session{Tool: tool, ID: p.SessionID, Path: p.TranscriptPath}, name)
-	if pre {
+	msg := nameSession(h, Session{Tool: cli, ID: p.SessionID, Path: p.TranscriptPath}, p.Name)
+	if p.Pre {
 		result := map[string]any{"injectSteps": []any{map[string]any{"errorMessage": map[string]string{"userMessage": msg}}}}
-		if p.InvocationNum == 0 { // 中途插話只回報命名，讓手上的工作繼續
+		if p.Initial { // 中途插話只回報命名，讓手上的工作繼續
 			result["terminationBehavior"] = "terminate"
 		}
 		json.NewEncoder(stdout).Encode(result)
 		return 0
 	}
-	if tool == "agy" {
+	if cli == "agy" {
 		json.NewEncoder(stdout).Encode(map[string]string{"decision": "deny", "reason": msg})
 		return 0
 	}
@@ -78,16 +64,6 @@ func agyAnswered(path string) bool {
 		}
 	}
 	return false
-}
-
-// namePrompt 認出 "aise" 和 "aise 名字"。名字不會換行：多行訊息是在討論 aise，放行
-func namePrompt(prompt string) (name string, ok bool) {
-	prompt = strings.TrimSpace(prompt)
-	name, ok = strings.CutPrefix(prompt, "aise")
-	if !ok || strings.Contains(prompt, "\n") || name != "" && name[0] != ' ' && name[0] != '\t' {
-		return "", false
-	}
-	return strings.Join(strings.Fields(name), " "), true
 }
 
 // nameSession 存下名字，沒給名字就查現在的；回傳給 user 看的一句話

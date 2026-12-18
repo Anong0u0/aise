@@ -2,20 +2,14 @@ package src
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/Anong0u0/aise/src/startup"
 )
 
-type askConfig struct {
-	Days   *int     `json:"days,omitempty"` // nil 是預設，0 是不限
-	Add    []string `json:"add,omitempty"`
-	Ignore []string `json:"ignore,omitempty"`
-}
+type askConfig startup.Ask
 
 const defaultAskDays = 14
 
@@ -26,35 +20,14 @@ func (a askConfig) days() int {
 	return max(0, *a.Days)
 }
 
-// config 是 ~/.config/aise/config.json，各項的意思見 usage
-type config struct {
-	Lang    string              `json:"lang"`
-	Resume  map[string][]string `json:"resume"`
-	Folders map[string][]string `json:"folders"`
-	Title   string              `json:"title"`
-	Sky     string              `json:"sky"`
-	Focus   string              `json:"focus"`
-	Keys    keymap              `json:"keys"`
-	Hints   *[]string           `json:"hints"` // nil 是預設，[] 是全部隱藏
-	Ask     askConfig           `json:"ask"`
-}
+type config startup.Config[keymap, askConfig]
 
-func configPath(home string) string { return filepath.Join(home, ".config/aise/config.json") }
+func configPath(home string) string { return startup.ConfigPath(home) }
 
 func readConfig(home string) (config, error) {
 	var c config
-	path := configPath(home)
-	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return c, nil
-	}
-	if err == nil {
-		err = json.Unmarshal(b, &c)
-	}
-	if err != nil {
-		return c, errors.New(path + ": " + err.Error())
-	}
-	return c, nil
+	err := startup.ReadConfig(home, &c)
+	return c, err
 }
 
 // saveConfig 只改一項，其他的照使用者寫的留著；空的就拿掉這一項

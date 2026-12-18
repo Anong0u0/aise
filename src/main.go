@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/Anong0u0/aise/src/startup"
 )
 
 func usage() string {
@@ -111,6 +112,10 @@ func Main() {
 		os.Exit(1)
 	}
 	args := os.Args[1:]
+	if startup.Pending != nil {
+		english = wantEnglish(startup.Language)
+		os.Exit(applyNaming(home, args[1], startup.Pending, os.Stdout, os.Stderr))
+	}
 	switch {
 	case len(args) == 0:
 		hub := openHub(home, cfg)
@@ -139,13 +144,13 @@ func Main() {
 			fmt.Fprintln(os.Stderr, "aise:", err)
 			os.Exit(1)
 		}
+	case args[0] == "hook" && len(args) == 2 && startup.IsHookTool(args[1]):
+		os.Exit(Hook(home, args[1], os.Stdin, os.Stdout, os.Stderr))
 	case args[0] == "asks" && len(args) <= 2:
 		if err := asks(home, strings.Join(args[1:], ""), os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "aise:", err)
 			os.Exit(1)
 		}
-	case args[0] == "hook" && len(args) == 2:
-		os.Exit(Hook(home, args[1], os.Stdin, os.Stdout, os.Stderr))
 	case args[0] == "list" && len(args) == 1:
 		hub := openHub(home, cfg)
 		defer hub.Close()
