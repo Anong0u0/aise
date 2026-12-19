@@ -246,8 +246,8 @@ type run struct {
 type glue uint8
 
 const (
-	joined glue = iota + 1 // 直接接
-	spaced                 // 中間有一格空白
+	joined glue = iota + 1
+	spaced
 )
 
 type line []run
@@ -404,44 +404,34 @@ var (
 var (
 	askRe = pattern(`[嗎吗呢][?？]|[?？][」』"”）)*]*\s*$`)
 	urlRe = pattern("^https?://[^\\s)）\\]】」』\"'，。！？；;<>]+")
-	// 五語（EN / 繁 / 簡 / JP / KR）高頻無問號確認句
-	cueRe = pattern(strings.Join([]string{
-		// 中文（繁簡通用）
-		`(由|等|要|[請请])你([來来])?([決决]定|定|[選选]|[確确][認认]|回|填|看[過过]|勾|[點点][頭头]|授[權权])`,
-		`(^|[：:、]\s*|\s)要不要([^，,]*[。：:]?$|.*(你[決决]定|由你))`,
-		`你[決决]定[。：:]?$|替你[決决]定`,
-		`回(我|一句)`,
-		`你([選选]|[確确][認认]|看|[決决]定|填|[測测]|[試试])[^，,]{0,24}([後后]|好|完)[，,]?\s*我`,
-		`你[說说](一[聲声]|好|完)?[^，,。了]{0,10}[，,]?\s*我(再|立刻|[馬马]上|就[^沒没了]*$)|要我.{1,40}[嗎吗]`,
+	// 沒有問號也算在問的，只收每個人都會遇到的說法：在等你、請你確認或選、由你決定。
+	// 其他的因人而異，用 /aise-waiting 加到自己的設定
+	zhCueRe = pattern(strings.Join([]string{
+		`(等[待候]?|由|[請请]|(^|[^不需])要|(^|[^不])需要)[你您][的先來来]?([確确][認认]|[決决]定|[選选]|[核批]准|授[權权]|同意|[回答][覆复應应答]|指示)`,
+		`(^|[^申邀])[請请][先再]?([確确][認认]|[決决]定|[選选][擇择]|[核批]准|[回答][覆复答])`,
+		`[你您][來来]?[決决]定[。.]?$`,
 	}, "|"))
-	enCueRe = pattern(
-		`(?i:\b(your call|up to you|waiting (for|on) you|please (confirm|choose|pick|select|approve|specify|advise|reply|paste|share|provide)|confirm (before|how|which|whether|if you)|pick (one|an option)|choose (one|an option|between))\b|(^|[!,;:]\s*)(please\s+)?reply with\b)`,
-	)
-	otherCueRe = pattern(strings.Join([]string{
-		// 日文（句號疑問與等待回覆）
+	enCueRe = pattern(strings.Join([]string{
+		`\b[Ww]aiting (for|on) you(r (confirmation|approval|decision|choice|answer|reply|response|input|call))?\b`,
+		`\b[Pp]lease (confirm|choose|pick|select|decide|approve|reply)\b`,
+		`\b([Pp]ick|[Cc]hoose) (one|an option)\b|(^|[!,;:]\s*)[Rr]eply with\b`,
+		`\b[Uu]p to you\b|\b[Yy]our call\s*([.!:,—]|$)|\b[Ii]t's your (call|decision)\b`,
+	}, "|"))
+	jaCueRe = pattern(strings.Join([]string{
 		`(でしょうか|ですか|ますか|ましょうか)[。.]?$`,
-		`(指示|確認|返信|返答|回答)をお待ち(して)?います`,
-		`どちらに(しますか|されますか|しましょうか)`,
-		// 韓文（疑問與等待回覆）
-		`(진행|계속|적용|수정|삭제|배포|시작)(할까요|하시겠어요|하시겠습니까|해도\s*될까요)[.。]?$`,
-		`(어느|어떤)\s*(것|방식|옵션).{0,12}(할까요|선택|원하시)`,
-		`(응답|확인|결정|답변)을?\s*기다리`,
+		`(確認|選択|決定|判断|承認|回答|返信|返答|指示)を?お待ち`,
+		`ご(確認|選択|判断|承認|回答|返信|指示)(ください|下さい|をお?願い|お願い)|お(選び|決め)(ください|下さい)`,
+		`((確認|選択|決定|判断|承認|回答|返信|指示)して|選んで|決めて)(ください|下さい)`,
+		`お任せします`,
 	}, "|"))
-	// 軟提示（配合 offerRe 排除「有需要再說」類客套，中日韓與英文分開過濾避免互相誤殺）
-	cjkSoftCueRe = pattern(strings.Join([]string{
-		`告[訴诉]我|跟我[說说]`,
-		`([貼贴]|[傳传]|[發发]|提供|[給给])[給给]?我[，,。]?(我(立刻|就|再)|$)`,
-		`(ご確認|お選び|お知らせ|ご指示|ご判断|ご回答|教えて|貼って|共有して)(ください|下さい|いただけますか|願います)[。.]?$`,
-		`(확인|선택|결정|알려|말씀|공유|붙여넣어|답변)해?\s*주(세요|십시오|시겠어요|시면)[.。]?$`,
+	koCueRe = pattern(strings.Join([]string{
+		`(까요|[습합됩입십]니까|[있없하되맞]나요)[.。]?$`,
+		`(확인|선택|결정|승인|답변|회신|응답|지시)[을를]?\s*기다`,
+		`(확인|선택|결정|승인|답변|회신)해?\s*(주세요|주십시오|부탁)`,
 	}, "|"))
-	cjkOfferRe = pattern(strings.Join([]string{
-		`的[話话]|如果|如需|若你|(之[後后]|以[後后])有.{0,12}再|要[^，,。]{0,20}(再|，)?(跟我[說说]|告[訴诉]我|[說说]一[聲声])|需要我.*再告[訴诉]我|[隨随][時时]|告[訴诉]我的`,
-		`必要(があれば|でしたら|な場合|に応じて)|あれば.*(お知らせ|お申し付け|教えて|言って)|いつでも`,
-		`(필요하시면|원하시면|있으시면|언제든).{0,16}(말씀|알려)`,
-	}, "|"))
-	enSoftCueRe = pattern(`(?i:\blet me know (which|whether|what|how|when|once)\b)`)
-	enOfferRe   = pattern(`(?i:\bif\b|\bwhenever\b|\banytime\b|\bfeel free\b)`)
-	greetRe     = pattern(strings.Join([]string{
+	// 「有需要再回我」是客套，不是在等
+	offerRe = pattern(`如[有需]|有需要[^你您]|[隨随][時时]|\b[Ii]f (needed|necessary|you need)\b|必要(があれば|でしたら|な場合|に応じて)|いつでも|필요하(시)?면|언제든`)
+	greetRe = pattern(strings.Join([]string{
 		`^((你)?(今天|今日|接[著着]|接下[來来]).{0,14}(想|需要|要)?(我)?([幫帮]你|[幫帮]忙)?|(你)?(想|需要|要)?我([幫帮]你|[幫帮]忙))([處处]理|做|[幫帮])[點点些]?(什[麼么]|啥)(呢)?[？?]$`,
 		`(有|[還还]有)什[麼么].{0,8}([幫帮]|[協协]助)`,
 		`(?i:(^|[.!] )(what|how) (would you like|can i|do you want|shall we) (me )?(to )?((help|assist)( you)?( with)?|work on|tackle|start with|do( in [^?]+)?)( today| next)?\?$)`,
@@ -467,7 +457,8 @@ type askRules struct {
 
 func compileAskRules(cfg askConfig) *askRules {
 	r := &askRules{plan: tr("計畫等你同意", "The plan needs your approval")}
-	data, _ := json.Marshal([]any{r.plan, cfg.Add, cfg.Ignore})
+	const version = 3 // 內建規則改了就加一，已經存的「沒在問你」才會重看
+	data, _ := json.Marshal([]any{version, r.plan, cfg.Add, cfg.Ignore})
 	hash := sha256.Sum256(data)
 	r.key = int64(binary.LittleEndian.Uint64(hash[:]))
 	compile := func(src []string, dst *[]*regexp.Regexp) {
@@ -512,7 +503,7 @@ func maskQuoted(m string) string {
 func replaceQuoted(s string, mask bool) string {
 	var b strings.Builder
 	from := 0
-	var open [5]bool
+	var open [6]bool
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
 		start := i
@@ -528,6 +519,8 @@ func replaceQuoted(s string, mask bool) string {
 			end, kind = "』", 2
 		case '“':
 			end, kind = "”", 3
+		case '"':
+			end, kind = "\"", 5
 		case ']':
 			if !strings.HasPrefix(s[i:], "(") {
 				continue
@@ -657,74 +650,29 @@ func closing(reply string, n int) []string {
 	return ls
 }
 
-// 英文句型都有一個固定的字後接半形空白。略過夾著 API 名稱和路徑的非英文句子。
-func englishCandidate(s string) bool {
-	for i := strings.IndexByte(s, ' '); i >= 0; {
-		ends := func(w string) bool { return i >= len(w) && strings.EqualFold(s[i-len(w):i], w) }
-		if i >= 2 {
-			switch s[i-1] | 32 {
-			case 'r':
-				if ends("your") {
-					return true
-				}
-			case 'p':
-				if ends("up") {
-					return true
-				}
-			case 'g':
-				if ends("waiting") {
-					return true
-				}
-			case 'e':
-				if ends("please") || ends("choose") {
-					return true
-				}
-			case 'm':
-				if ends("confirm") {
-					return true
-				}
-			case 'k':
-				if ends("pick") {
-					return true
-				}
-			case 'y':
-				if ends("reply") {
-					return true
-				}
-			case 't':
-				if ends("let") {
-					return true
-				}
+// 先看各語言必有的字，再跑完整的比對
+func cue(s string) bool {
+	has := func(words ...string) bool {
+		return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(s, w) })
+	}
+	jaKo := func() bool {
+		for _, r := range s {
+			if r >= 0x3040 && r <= 0x309f { // 平假名
+				return jaCueRe().MatchString(s)
+			}
+			if r >= 0xac00 && r <= 0xd7af { // 韓文
+				return koCueRe().MatchString(s)
 			}
 		}
-		n := strings.IndexByte(s[i+1:], ' ')
-		if n < 0 {
-			break
-		}
-		i += 1 + n
+		return false
 	}
-	// Unicode 簡單摺疊的長 s 和 Kelvin 符號會對應到 ASCII。
-	return strings.Contains(s, "ſ") || strings.Contains(s, "K")
-}
-
-// 先看各組規則必有的字，再跑完整的比對。英文各句一律有空格。
-func cue(s string) bool {
-	if (strings.Contains(s, "你") || strings.Contains(s, "要不") || strings.Contains(s, "要我") || strings.Contains(s, "回我") || strings.Contains(s, "回一句")) && cueRe().MatchString(s) {
-		return true
-	}
-	if englishCandidate(s) && (enCueRe().MatchString(s) || enSoftCueRe().MatchString(s) && !enOfferRe().MatchString(s)) {
-		return true
-	}
-	// 日文和韓文句型都含平假名或韓文字。
-	jk := strings.IndexFunc(s, func(r rune) bool {
-		return r >= 0x3040 && r <= 0x309f || r >= 0xac00 && r <= 0xd7af
-	}) >= 0
-	return jk && otherCueRe().MatchString(s) ||
-		(jk || strings.Contains(s, "我")) && cjkSoftCueRe().MatchString(s) && !cjkOfferRe().MatchString(s)
+	return (has("你", "您", "請", "请") && zhCueRe().MatchString(s) ||
+		has("you", "our ", "lease ", "ick ", "hoose ", "eply with") && enCueRe().MatchString(s) ||
+		jaKo()) && !offerRe().MatchString(s)
 }
 
 func hasQuote(s string) bool {
-	return strings.Contains(s, "`") || strings.Contains(s, "「") || strings.Contains(s, "『") ||
+	return strings.ContainsAny(s, "`\"") || strings.Contains(s, "「") || strings.Contains(s, "『") ||
 		strings.Contains(s, "“") || strings.Contains(s, "](") || strings.Contains(s, "http")
 }
 
