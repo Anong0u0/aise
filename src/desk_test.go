@@ -852,4 +852,16 @@ func TestReleaseTUIRegressions(t *testing.T) {
 	if s := screen(d3); strings.Contains(s, "還有 0 句") || strings.Contains(s, "0 more") {
 		t.Fatalf("showed 0 more:\n%s", s)
 	}
+
+	// 寬視窗開光束進設定頁，右欄無垂直變色帶
+	d3.hub.conf.Focus = "beam"
+	d3.resize(181, 54)
+	press(d3, ",")
+	d3.draw()
+	f := d3.light(12)
+	x2 := f.list + 1 + f.talk
+	row := d3.canvas.row(d3.sky.rows + 3)
+	if row[x2].ch == row[x2-1].ch && row[x2].fg != row[x2-1].fg {
+		t.Fatalf("beam tinted settings divider x=%d: %v vs %v", x2, row[x2].fg, row[x2-1].fg)
+	}
 }

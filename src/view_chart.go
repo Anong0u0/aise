@@ -108,7 +108,6 @@ func seat(b *block, width int) (int, int) {
 	return x, min(width, max(x+1, int(math.Ceil(b.h1/24*float64(width)))))
 }
 
-// nameRoom 是名字最多寫幾格
 func nameRoom(width int) int { return min(60, width-pad-2) }
 
 // layDay 排一天：每段對話一條，最後那天把名字寫在裡面。聊得夠久就寫在最長那塊的正中間，不夠就讓這一條長到寫得下

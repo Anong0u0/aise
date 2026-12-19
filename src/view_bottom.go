@@ -183,16 +183,15 @@ func (d *desk) hints() []hint {
 	case d.mode == atHelp:
 		return []hint{{"", "↑↓", tr("捲動", "scroll"), 1}, {"", "Esc", tr("返回", "back"), 0}}
 	case d.mode == atSettings:
+		tabs := hint{"", d.label("[ ]"), tr("換分頁", "tabs"), 1}
 		if s := d.settingAt(d.pick); s != nil && len(s.options) > 0 {
-			return []hint{{"", "↑↓", tr("選一項", "move"), 1}, {"", "←→", tr("切換", "switch"), 0}, {"", "Esc", tr("返回", "back"), 0}}
+			return []hint{tabs, {"", "↑↓", tr("選一項", "move"), 1}, {"", "←→", tr("切換", "switch"), 0}, {"", "Esc", tr("返回", "back"), 0}}
 		}
-		return []hint{{"", "↑↓", tr("選一項", "move"), 1}, {"", "Enter", tr("改", "change"), 0}, {"", "Esc", tr("返回", "back"), 0}}
+		return []hint{tabs, {"", "↑↓", tr("選一項", "move"), 1}, {"", "Enter", tr("改", "change"), 0}, {"", "Esc", tr("返回", "back"), 0}}
 	case d.mode == atHints:
 		n := len(d.activeHintIDs())
 		switch {
-		case d.hintPick == 0:
-			return []hint{{"", "↑↓", tr("選一項", "move"), 1}, {"", "←→", tr("切換檔位", "preset"), 0}, {"", "Esc", tr("回設定", "settings"), 0}}
-		case d.hintPick <= n:
+		case d.hintPick < n:
 			return []hint{{"", "↑↓", tr("選一項", "move"), 2}, {"", "←→", tr("調順序", "reorder"), 0}, {"", "Enter", tr("關閉", "hide"), 1}, {"", "Esc", tr("回設定", "settings"), 0}}
 		default:
 			return []hint{{"", "↑↓", tr("選一項", "move"), 1}, {"", "Enter", tr("開啟", "show"), 0}, {"", "Esc", tr("回設定", "settings"), 0}}

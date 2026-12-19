@@ -9,7 +9,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// click 在某一格按下再放開
 func click(d *desk, x, y int) tea.Cmd {
 	screen(d)
 	at := tea.Mouse{X: x, Y: y, Button: tea.MouseLeft}
@@ -66,7 +65,6 @@ func TestMouseList(t *testing.T) {
 	if roll(short, 5, 20, -1); short.cur != o[1] {
 		t.Fatalf("短清單滾輪上 1 格：停在 %s，應為 %s", short.cur.name, o[1].name)
 	}
-	// 中間欄焦點時在左欄滾輪：換段但不換焦點
 	short.focusOn(onTalk)
 	if roll(short, 5, 20, 1); short.cur != o[2] || short.focus != onTalk {
 		t.Fatalf("左欄滾輪換段不應跳焦點：cur=%s focus=%d", short.cur.name, short.focus)
@@ -79,7 +77,6 @@ func TestMouseList(t *testing.T) {
 	if d.cur != order[4] || d.list.loose {
 		t.Fatalf("滾輪下 4 格：停在 %s（應為 %s），loose=%v", d.cur.name, order[4].name, d.list.loose)
 	}
-	// 滾輪捲到視窗外會自動跟捲
 	roll(d, 5, 20, 40)
 	if d.cur != order[44] || rowOf(d, order[44]) < 0 {
 		t.Fatalf("滾輪自動跟捲失敗：cur=%s row=%d", d.cur.name, rowOf(d, order[44]))
@@ -131,12 +128,13 @@ func TestMouseWheelSettings(t *testing.T) {
 	if roll(d, 120, 20, -1); d.pick != n-2 {
 		t.Fatalf("設定頁從底往上 1 格：pick=%d want=%d", d.pick, n-2)
 	}
-	// 小視窗溢位時自動跟捲；窄視窗（talk==0）同樣有效
+	// 小視窗溢位時自動跟捲；窄視窗（talk==0）同樣有效。按鍵分頁最長
 	d.resize(45, 20)
-	d.pick, d.scroll = 0, 0
-	roll(d, 20, 10, 15)
+	d.openSheet(2)
+	n = d.settingCount()
+	roll(d, 20, 10, n+5)
 	screen(d)
-	if d.pick != 15 || d.scroll == 0 {
+	if d.pick != n-1 || d.scroll == 0 {
 		t.Fatalf("窄視窗設定頁滾輪未跟捲：pick=%d scroll=%d", d.pick, d.scroll)
 	}
 }
@@ -288,7 +286,7 @@ func TestMouseMove(t *testing.T) {
 	}
 }
 
-// 拖捲軸、分隔線
+// 拖捲軸、分隔線、作息圖畫布
 func TestMouseDrag(t *testing.T) {
 	d := fakeDesk(t, 200, 3)
 	d.resize(181, 53)
@@ -330,13 +328,11 @@ func TestMouseDrag(t *testing.T) {
 	if drag(barSpot.x0+1, barSpot.y0, barSpot.x0+1, barSpot.y0-5); d.view.top != 5 || d.cur != cur {
 		t.Fatalf("作息圖方塊往上拖 5 列：top=%d cur=%s（應留在 %s）", d.view.top, d.cur.name, cur.name)
 	}
-	// 拖曳完立刻點該方塊只會選中，不會誤判成連點接續
 	screen(d)
 	bar2 := d.mouse.spots[slices.IndexFunc(d.mouse.spots, func(s spot) bool { return s.on != nil && s.c == barSpot.c })]
 	if cmd := click(d, bar2.x0+1, bar2.y0); cmd != nil || d.leaving || d.boxed() || d.cur != bar2.c {
 		t.Fatalf("拖曳後單點不該接續：cmd=%v leaving=%v boxed=%v cur=%s", cmd, d.leaving, d.boxed(), d.cur.name)
 	}
-	// 撞到頂端邊界後折返往回拖，不能有死區
 	d.roll(-d.view.top)
 	screen(d)
 	d.handle(tea.MouseClickMsg{X: 40, Y: base + 5, Button: tea.MouseLeft})
@@ -346,7 +342,6 @@ func TestMouseDrag(t *testing.T) {
 	if d.view.top != 2 {
 		t.Fatalf("作息圖撞頂反轉死區：top=%d want=2", d.view.top)
 	}
-	// 小視窗開著時點外面取消再移動，不該順手拖動作息圖
 	press(d, "I")
 	screen(d)
 	topBefore := d.view.top
@@ -368,7 +363,6 @@ func TestMouseDrag(t *testing.T) {
 	if cmd := click(d, barCancel.x0+1, barCancel.y0); cmd != nil || d.leaving || d.boxed() || d.cur != barCancel.c {
 		t.Fatalf("取消後單點誤判成連點：cmd=%v leaving=%v boxed=%v cur=%s", cmd, d.leaving, d.boxed(), d.cur.name)
 	}
-	// 作息圖連點方塊接續
 	screen(d)
 	barOpen := d.mouse.spots[slices.IndexFunc(d.mouse.spots, func(s spot) bool { return s.on != nil && s.c != d.cur })]
 	click(d, barOpen.x0+1, barOpen.y0)
@@ -456,7 +450,6 @@ func TestCopy(t *testing.T) {
 	if press(d, "down"); d.picked.on {
 		t.Error("按了鍵，選取還在")
 	}
-	// 手抖一下還是算點
 	screen(d)
 	d.handle(tea.MouseClickMsg{X: 100, Y: 30, Button: tea.MouseLeft})
 	d.handle(tea.MouseMotionMsg{X: 101, Y: 30, Button: tea.MouseLeft})

@@ -21,8 +21,12 @@ func (d *desk) focusMode() focusKind {
 	}
 }
 
+// focusActive 是現在要不要打焦點光；設定頁也打在設定那一欄，改效果時當場看得到
 func (d *desk) focusActive(f *frame) bool {
-	return d.focusMode() != focusOff && !d.mode.paged() && !d.chartShown() && f.talk > 0 && (d.focus != onPast || f.past > 0)
+	if d.focusMode() == focusOff || d.chartShown() || f.talk == 0 {
+		return false
+	}
+	return d.mode.configuring() || !d.mode.paged() && (d.focus != onPast || f.past > 0)
 }
 
 // skyHorizon 是天空最底下那一列的顏色，抹平後接到三欄的上緣
@@ -74,15 +78,19 @@ func (d *desk) paintFocus(f *frame) {
 	if f.past == 0 {
 		cols[2] = [2]int{d.w, d.w}
 	}
+	on := d.focus
+	if d.mode.configuring() {
+		cols[1], cols[2], x2, on = [2]int{f.list + 1, d.w}, [2]int{d.w, d.w}, d.w, onTalk
+	}
 	top, bot := d.sky.rows, d.h-2
-	c := cols[d.focus]
+	c := cols[on]
 	cw := float64(max(1, c[1]-c[0]))
 
 	if mode == focusSoft {
 		const peak, dimOther, barK = .18 * .82, .08, .70
 		for i, col := range cols {
-			on := column(i) == d.focus
-			if on && len(d.canvas.soft) != col[1]-col[0] {
+			lit := column(i) == on
+			if lit && len(d.canvas.soft) != col[1]-col[0] {
 				d.canvas.soft = make([]float64, col[1]-col[0])
 				for x := range d.canvas.soft {
 					u := (float64(x) + .5) / cw
@@ -95,7 +103,7 @@ func (d *desk) paintFocus(f *frame) {
 				var prev, dim rgb
 				for x := col[0]; x < col[1]; x++ {
 					p := &row[x]
-					if on {
+					if lit {
 						p.bg = mix(p.bg, f.accent, peak*vy*d.canvas.soft[x-col[0]])
 						continue
 					}

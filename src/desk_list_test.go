@@ -177,7 +177,7 @@ func TestSkyNow(t *testing.T) {
 	}
 }
 
-// 溫暖時間方向 A：剛打開時天空停在現在（右兩欄仍正常顯示第 1 段），一動就從現在飛去對話時刻；點頂欄天空可隨時切換現在↔對話
+// 剛打開時天空停在現在（右兩欄仍正常顯示第 1 段），一動就從現在飛去對話時刻；點頂欄天空可隨時切換現在↔對話
 func TestWarmSkyOpening(t *testing.T) {
 	e := newEnv(t)
 	old1 := time.Date(2026, 12, 13, 2, 30, 0, 0, time.Local)
@@ -209,7 +209,6 @@ func TestWarmSkyOpening(t *testing.T) {
 		t.Fatalf("點第 1 段未飛向該段時刻：showingNow=%v sun=%v want=%v", d.showingNow(), wrapHour(d.sun.to), hourOf(old2))
 	}
 
-	// 點頂欄天空，切回現在；再換到第 2 段，立刻退出現在並飛向第 2 段時刻
 	click(d, 40, 2)
 	d.t += 9
 	if !d.showingNow() || !strings.Contains(screen(d), "現在 ") {
@@ -221,7 +220,6 @@ func TestWarmSkyOpening(t *testing.T) {
 		t.Fatalf("換段未退出現在或太陽未走到第 2 段：cur=%s showingNow=%v sun=%v want=%v", d.cur.s.ID, d.showingNow(), wrapHour(d.sun.to), hourOf(old1))
 	}
 
-	// 在設定頁開著時點頂欄天空不退出設定頁
 	press(d, ",")
 	screen(d)
 	click(d, 40, 2)

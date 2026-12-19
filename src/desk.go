@@ -2,12 +2,13 @@ package src
 
 import (
 	"cmp"
+	"encoding/json"
 	"maps"
 	"math"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -64,6 +65,9 @@ const (
 )
 
 func (m deskMode) typing() bool { return m == finding || m == naming || m == placing || m == filling }
+
+// configuring 是在設定頁，或設定頁上開著打字、等按鍵的小視窗
+func (m deskMode) configuring() bool { return m == atSettings || m == binding || m == filling }
 
 // paged 是右邊換成全部按鍵、設定或底列提示編輯頁
 func (m deskMode) paged() bool {
@@ -135,6 +139,8 @@ type desk struct {
 	scroll     int
 	follow     bool // 設定捲到選中的那列
 	pick       int
+	sheet      int      // 設定頁在第幾個分頁
+	keptHints  []string // 這次開著時自己排過的底列提示，換成檔位後還能切回來
 	hintPick   int
 	field      input
 	form       form
@@ -180,7 +186,7 @@ type desk struct {
 	blurredAt            time.Time
 	tickSlow             bool
 	tickID               uint64
-	touched              time.Time // 最後一次互動
+	touched              time.Time
 }
 
 func newDesk(hub *Hub) *desk {
@@ -199,33 +205,38 @@ func (d *desk) loadInitial() {
 	d.sun = sun{from: .05, to: hourOf(d.skyTime()), pull: 4.6} // 打開時太陽從午夜走到那一刻
 }
 
-func (d *desk) switches() map[string]*bool {
-	return map[string]*bool{"unnamed": &d.unnamed, "auto": &d.auto, "byProject": &d.byProj, "chart": &d.inChart, "alone": &d.alone}
+// viewState 是 view.json：上次看清單的方式
+type viewState struct {
+	Chart     bool     `json:"chart"`
+	ByProject bool     `json:"byProject"`
+	Unnamed   bool     `json:"unnamed"`
+	Auto      bool     `json:"auto"`
+	Alone     bool     `json:"alone"`
+	Tool      string   `json:"tool"`
+	Folded    []string `json:"folded"`
+	ListWidth int      `json:"listWidth"`
+	PastWidth int      `json:"pastWidth"`
 }
 
 func (d *desk) remember() {
-	update(d.hub.viewPath(), func(m map[string]string) {
-		m["tool"] = d.only
-		for name, on := range d.switches() {
-			m[name] = strconv.FormatBool(*on)
-		}
-		m["folded"] = strings.Join(slices.Sorted(maps.Keys(d.folds)), "\n")
-		m["listWidth"], m["pastWidth"] = strconv.Itoa(d.wide[onList]), strconv.Itoa(d.wide[onPast])
-	})
+	b, _ := json.MarshalIndent(viewState{
+		Chart: d.inChart, ByProject: d.byProj, Unnamed: d.unnamed, Auto: d.auto, Alone: d.alone, Tool: d.only,
+		Folded: slices.Sorted(maps.Keys(d.folds)), ListWidth: d.wide[onList], PastWidth: d.wide[onPast],
+	}, "", " ")
+	writeCache(d.hub.viewPath(), b)
 }
 
 func (d *desk) recall() {
-	m, _ := readMap[string](d.hub.viewPath())
-	d.only = m["tool"]
-	for name, on := range d.switches() {
-		*on = m[name] == "true"
+	var v viewState
+	if b, err := os.ReadFile(d.hub.viewPath()); err == nil {
+		json.Unmarshal(b, &v)
 	}
+	d.inChart, d.byProj, d.unnamed, d.auto, d.alone, d.only = v.Chart, v.ByProject, v.Unnamed, v.Auto, v.Alone, v.Tool
 	d.folds = map[string]bool{}
-	for key := range strings.FieldsFuncSeq(m["folded"], func(r rune) bool { return r == '\n' }) {
+	for _, key := range v.Folded {
 		d.folds[key] = true
 	}
-	d.wide[onList], _ = strconv.Atoi(m["listWidth"])
-	d.wide[onPast], _ = strconv.Atoi(m["pastWidth"])
+	d.wide[onList], d.wide[onPast] = v.ListWidth, v.PastWidth
 }
 
 func dayOf(t time.Time) int {

@@ -121,15 +121,18 @@ func (d *desk) label(key string) string {
 	return strings.Join(words, " ")
 }
 
-// setting 是設定的一項；有 options 時直接橫向全列，picked 是目前選中第幾個，choose(i) 切到第 i 個
+// setting 是設定的一項。有 options 時 picked 是選中第幾個，choose(i) 切到第 i 個；沒有就顯示 value，按 Enter 做 do
 type setting struct {
-	name, value, note string
+	name, value, note string // note 是接在值後面的短字，只在看不出效果時寫
+	head              string // 寫在這項上面的小標題
 	options           []string
 	picked            int
 	choose            func(int) tea.Cmd
 	do                func() tea.Cmd
+	under             func(w int) line // 寫在這項底下的一列
 }
 
+// settingGroup 是設定頁的一個分頁
 type settingGroup struct {
 	name  string
 	items []setting
@@ -143,8 +146,9 @@ type form struct {
 }
 
 const (
-	settingKey = "set "  // 點某一項等於按「set 第幾項」
+	settingKey = "set "  // 點某一項等於按「set 第幾項」，點分頁是「set tab:第幾頁」
 	hintKey    = "hint " // 底列提示編輯頁的點擊鍵
+	toolSheet  = 3
 )
 
 func (d *desk) openSettings() {
@@ -158,46 +162,37 @@ func (d *desk) openSettings() {
 
 func (d *desk) settings() []settingGroup {
 	conf := &d.hub.conf
-	widths := tr("自動", "Automatic")
-	titleNote, widthNote := "", tr("在畫面上拖分隔線就能改", "drag a divider to change them")
-	if conf.Title != "small" && d.h < 36 {
-		titleNote = tr("視窗高一點才放得下", "needs a taller window")
-	}
-	if d.wide != [3]int{} {
-		widths, widthNote = tr("自己拖的", "Custom"), tr("按 Enter 還原", "press Enter to reset")
-	}
-	askDays := conf.Ask.days()
-	dayVals := []int{7, 14, 30, 0}
-	dayOpts := []string{tr("7 天", "7d"), tr("14 天", "14d"), tr("30 天", "30d"), tr("不限", "All")}
-	dayPick := slices.Index(dayVals, askDays)
-	if dayPick < 0 {
-		dayPick = len(dayVals)
-		dayVals = append(dayVals, askDays)
-		dayOpts = append(dayOpts, fmt.Sprintf(tr("%d 天", "%dd"), askDays))
-	}
-	askNote := ""
-	if r := d.hub.askRule; r != nil && len(r.bad) > 0 {
-		askNote = fmt.Sprintf(tr("自訂規則有 %d 條語法錯誤", "%d invalid custom rule(s)"), len(r.bad))
-	} else if len(conf.Ask.Add) > 0 || len(conf.Ask.Ignore) > 0 {
-		askNote = fmt.Sprintf(tr("自訂規則 +%d / -%d", "custom +%d / -%d"), len(conf.Ask.Add), len(conf.Ask.Ignore))
-	}
-	hintsVal := tr("預設", "Default")
-	switch d.hintPreset() {
-	case 1:
-		hintsVal = fmt.Sprintf(tr("精簡（%d 項）", "Minimal (%d)"), len(minimalHintIDs))
-	case 2:
-		hintsVal = tr("全部隱藏", "Hidden")
-	case -1:
-		hintsVal = fmt.Sprintf(tr("自訂（%d 項）", "Custom (%d)"), len(d.activeHintIDs()))
-	}
-	hintsNote := tr("按 Enter 調整順序與開關", "press Enter to customize")
 	boolPick := func(b bool) int {
 		if b {
 			return 1
 		}
 		return 0
 	}
-	lookItems := []setting{
+
+	title := ""
+	if d.h < 36 {
+		title = tr("視窗要 36 列高才有大字", "needs 36+ rows")
+	}
+	preset := d.hintPreset()
+	hintOpts := []string{tr("預設", "Default"), tr("精簡", "Minimal"), tr("全部隱藏", "Hidden")}
+	if preset < 0 || d.keptHints != nil {
+		hintOpts = append(hintOpts, tr("自訂", "Custom"))
+	}
+	hintPick := preset
+	if preset < 0 {
+		hintPick = 3
+	}
+	width := setting{name: tr("欄寬", "Column widths"), value: tr("自動", "Automatic"), note: tr("拖分隔線就能改", "drag a divider")}
+	if d.wide != [3]int{} {
+		width.value, width.note = tr("自己拖的", "Custom"), tr("Enter 還原自動", "Enter resets")
+		width.do = func() tea.Cmd {
+			d.wide = [3]int{}
+			d.relay()
+			d.remember()
+			return nil
+		}
+	}
+	look := settingGroup{name: tr("外觀", "Appearance"), items: []setting{
 		{
 			name:    tr("語言", "Language"),
 			options: []string{"中文", "English"},
@@ -211,7 +206,7 @@ func (d *desk) settings() []settingGroup {
 		},
 		{
 			name:    tr("標題", "Title"),
-			note:    titleNote,
+			note:    title,
 			options: []string{tr("大字", "Large"), tr("一般字", "Plain")},
 			picked:  boolPick(conf.Title == "small"),
 			choose: func(i int) tea.Cmd {
@@ -229,8 +224,8 @@ func (d *desk) settings() []settingGroup {
 			},
 		},
 		{
-			name:    tr("頂欄時間", "Time in the header"),
-			options: []string{tr("選中對話", "This session"), tr("現在", "Now")},
+			name:    tr("頂欄時間", "Header time"),
+			options: []string{tr("跟著選中對話", "Selected"), tr("現在", "Now")},
 			picked:  boolPick(d.skyNow()),
 			choose: func(i int) tea.Cmd {
 				next := ""
@@ -263,6 +258,141 @@ func (d *desk) settings() []settingGroup {
 			},
 		},
 		{
+			name:    tr("底列提示", "Footer hints"),
+			options: hintOpts,
+			picked:  hintPick,
+			under:   d.hintSample,
+			choose: func(i int) tea.Cmd {
+				if i == hintPick {
+					return nil
+				}
+				if preset < 0 { // 換成檔位前記著自己排的，這次開著時還能切回來
+					d.keptHints = slices.Clone(*conf.Hints)
+				}
+				if i == 3 {
+					d.saveHints(d.keptHints)
+				} else {
+					d.applyHintPreset(i)
+				}
+				return nil
+			},
+		},
+		{value: tr("自己排…", "Arrange…"), do: func() tea.Cmd {
+			d.mode, d.hintPick, d.scroll, d.follow, d.dirty = atHints, 0, 0, true, true
+			return nil
+		}},
+		width,
+	}}
+
+	askDays := conf.Ask.days()
+	dayVals := []int{7, 14, 30, 0}
+	dayOpts := []string{tr("7 天內", "Last 7 days"), tr("14 天內", "Last 14 days"), tr("30 天內", "Last 30 days"), tr("不限", "Any time")}
+	dayPick := slices.Index(dayVals, askDays)
+	if dayPick < 0 {
+		dayPick = len(dayVals)
+		dayVals = append(dayVals, askDays)
+		dayOpts = append(dayOpts, fmt.Sprintf(tr("%d 天內", "Last %d days"), askDays))
+	}
+	askNote := ""
+	if r := d.hub.askRule; r != nil && len(r.bad) > 0 {
+		askNote = tr(fmt.Sprintf("設定檔的自訂規則有 %d 條寫錯", len(r.bad)), fmt.Sprintf("%s in the config file can't be read", plural(len(r.bad), "", "custom rule")))
+	}
+	view := "" // 設定頁開著時左邊一律是清單
+	if d.inChart {
+		view = tr("關掉設定後顯示作息圖", "shown after you close settings")
+	}
+	toolVals := d.toolChoices()
+	if d.only != "" && !slices.Contains(toolVals, d.only) {
+		toolVals = append(toolVals, d.only)
+	}
+	toolOpts := make([]string, len(toolVals))
+	for i, name := range toolVals {
+		toolOpts[i] = cmp.Or(name, tr("全部", "All"))
+	}
+	list := settingGroup{name: tr("清單", "List"), items: []setting{
+		{
+			name:    tr("畫面", "View"),
+			note:    view,
+			options: []string{tr("清單", "List"), tr("作息圖", "Timeline")},
+			picked:  boolPick(d.inChart),
+			choose: func(i int) tea.Cmd {
+				next := i == 1
+				if d.inChart == next {
+					return nil
+				}
+				d.inChart = next
+				d.focus = onList
+				d.remember()
+				d.view = chartView{top: d.view.top}
+				d.dirty = true
+				return nil
+			},
+		},
+		{
+			name:    tr("分組", "Group by"),
+			options: []string{tr("依時間", "Time"), tr("依專案", "Project")},
+			picked:  boolPick(d.byProj),
+			choose: func(i int) tea.Cmd {
+				next := i == 1
+				if d.byProj == next {
+					return nil
+				}
+				d.byProj = next
+				d.list = listView{}
+				d.remember()
+				d.regroup()
+				return nil
+			},
+		},
+		{
+			name:    tr("範圍", "Show"),
+			options: []string{tr("只看命名", "Named"), tr("含未命名", "+ Unnamed"), tr("含自動化", "+ Automated")},
+			picked:  int(d.listScope()),
+			choose: func(i int) tea.Cmd {
+				unnamed, auto := i >= 1, i == 2
+				if d.unnamed == unnamed && d.auto == auto {
+					return nil
+				}
+				d.unnamed, d.auto = unnamed, auto
+				d.list = listView{}
+				d.remember()
+				d.expand()
+				return d.fetch()
+			},
+		},
+		{
+			name:    tr("工具", "Tool"),
+			options: toolOpts,
+			picked:  max(0, slices.Index(toolVals, d.only)),
+			choose: func(i int) tea.Cmd {
+				next := toolVals[i]
+				if d.only == next {
+					return nil
+				}
+				d.only = next
+				d.list = listView{}
+				d.remember()
+				d.gather("")
+				return d.fetch()
+			},
+		},
+		{
+			name:    tr("作息圖", "Timeline"),
+			note:    tr("作息圖裡才看得到", "only in the timeline"),
+			options: []string{tr("全部對話", "All sessions"), tr("只看選中這段", "Selected only")},
+			picked:  boolPick(d.alone),
+			choose: func(i int) tea.Cmd {
+				next := i == 1
+				if d.alone == next {
+					return nil
+				}
+				d.alone = next
+				d.remember()
+				d.dirty = true
+				return nil
+			},
+		},
+		{
 			name:    tr("在等你回", "Waiting for you"),
 			note:    askNote,
 			options: dayOpts,
@@ -283,121 +413,30 @@ func (d *desk) settings() []settingGroup {
 				return nil
 			},
 		},
-		{name: tr("底列提示", "Footer hints"), value: hintsVal, note: hintsNote, do: func() tea.Cmd {
-			d.mode, d.hintPick, d.scroll, d.follow, d.dirty = atHints, 0, 0, true, true
-			return nil
-		}},
-	}
-	lookItems = append(lookItems, setting{name: tr("欄寬", "Column widths"), value: widths, note: widthNote, do: func() tea.Cmd {
-		d.wide = [3]int{}
-		d.relay()
-		d.remember()
-		return nil
-	}})
-	look := settingGroup{tr("外觀", "Appearance"), lookItems}
-
-	toolVals := d.toolChoices()
-	if d.only != "" && !slices.Contains(toolVals, d.only) {
-		toolVals = append(toolVals, d.only)
-	}
-	toolOpts := make([]string, len(toolVals))
-	for i, name := range toolVals {
-		if name == "" {
-			toolOpts[i] = tr("全部", "All")
-		} else {
-			toolOpts[i] = name
-		}
-	}
-	view := settingGroup{tr("清單與檢視", "List & view"), []setting{
-		{
-			name:    tr("檢視畫面", "View"),
-			note:    fmt.Sprintf(tr("按 %s 切換", "press %s to switch"), d.label("tab")),
-			options: []string{tr("清單", "List"), tr("作息圖", "Timeline")},
-			picked:  boolPick(d.inChart),
-			choose: func(i int) tea.Cmd {
-				next := i == 1
-				if d.inChart == next {
-					return nil
-				}
-				d.inChart = next
-				d.focus = onList
-				d.remember()
-				d.view = chartView{top: d.view.top}
-				d.dirty = true
-				return nil
-			},
-		},
-		{
-			name:    tr("清單分組", "Group list by"),
-			note:    fmt.Sprintf(tr("按 %s 切換", "press %s to switch"), d.label("p")),
-			options: []string{tr("依時間", "Time"), tr("依專案", "Project")},
-			picked:  boolPick(d.byProj),
-			choose: func(i int) tea.Cmd {
-				next := i == 1
-				if d.byProj == next {
-					return nil
-				}
-				d.byProj = next
-				d.list = listView{}
-				d.remember()
-				d.regroup()
-				return nil
-			},
-		},
-		{
-			name:    tr("清單範圍", "List scope"),
-			note:    fmt.Sprintf(tr("按 %s / %s 切換", "press %s / %s"), d.label("u"), d.label("a")),
-			options: []string{tr("只看命名", "Named"), tr("含未命名", "+ Unnamed"), tr("含自動化", "+ Auto")},
-			picked:  int(d.listScope()),
-			choose: func(i int) tea.Cmd {
-				unnamed, auto := i >= 1, i == 2
-				if d.unnamed == unnamed && d.auto == auto {
-					return nil
-				}
-				d.unnamed, d.auto = unnamed, auto
-				d.list = listView{}
-				d.remember()
-				d.expand()
-				return d.fetch()
-			},
-		},
-		{
-			name:    tr("只看工具", "Tool filter"),
-			note:    fmt.Sprintf(tr("按 %s 切換", "press %s to switch"), d.label("t")),
-			options: toolOpts,
-			picked:  max(0, slices.Index(toolVals, d.only)),
-			choose: func(i int) tea.Cmd {
-				next := toolVals[i]
-				if d.only == next {
-					return nil
-				}
-				d.only = next
-				d.list = listView{}
-				d.remember()
-				d.gather("")
-				return d.fetch()
-			},
-		},
-		{
-			name:    tr("作息圖顯示", "Timeline shows"),
-			note:    fmt.Sprintf(tr("在作息圖按 %s 切換", "press %s in timeline"), d.label("v")),
-			options: []string{tr("全部對話", "All sessions"), tr("只看選中這段", "Selected only")},
-			picked:  boolPick(d.alone),
-			choose: func(i int) tea.Cmd {
-				next := i == 1
-				if d.alone == next {
-					return nil
-				}
-				d.alone = next
-				d.remember()
-				d.dirty = true
-				return nil
-			},
-		},
 	}}
 
-	launch := settingGroup{name: tr("接續時用什麼開", "Command used to resume")}
-	tools := settingGroup{name: tr("其他工具", "Other tools")}
+	keys := settingGroup{name: tr("按鍵", "Keys")}
+	for _, a := range actions {
+		note := ""
+		if conf.Keys.of(a) != a.key {
+			note = tr("原本是 ", "was ") + keyName(a.key)
+		}
+		keys.items = append(keys.items, setting{name: tr(a.zh, a.en), value: keyName(conf.Keys.of(a)), note: note, do: func() tea.Cmd {
+			d.mode = binding
+			d.form = form{title: fmt.Sprintf(tr("「%s」要用哪個鍵？", "Which key for “%s”?"), tr(a.zh, a.en)), note: tr("直接按下那個鍵。撞到別的動作就對調", "Press the key. If another action has it, the two swap"), action: a}
+			return nil
+		}})
+	}
+	if len(conf.Keys) > 0 {
+		keys.items = append(keys.items, setting{name: tr("全部還原預設", "Reset all keys"), do: func() tea.Cmd {
+			conf.Keys = nil
+			d.save("keys", nil)
+			return nil
+		}})
+	}
+
+	tools := settingGroup{name: tr("工具", "Tools")}
+	var others []setting
 	for _, t := range d.hub.tools {
 		name := t.name()
 		a, added := t.(*acpTool)
@@ -411,9 +450,9 @@ func (d *desk) settings() []settingGroup {
 		if len(argv) == 0 {
 			argv, note = []string{name}, tr("預設", "default")
 		}
-		launch.items = append(launch.items, setting{name: name, value: joinArgs(argv), note: note, do: func() tea.Cmd { return d.askLaunch(name, argv) }})
+		tools.items = append(tools.items, setting{name: name, value: joinArgs(argv), note: note, do: func() tea.Cmd { return d.askLaunch(name, argv) }})
 		if added {
-			tools.items = append(tools.items, setting{
+			others = append(others, setting{
 				name:    name,
 				note:    plural(n, "段", "session"),
 				options: []string{tr("列出", "Listed"), tr("不列出", "Hidden")},
@@ -438,7 +477,7 @@ func (d *desk) settings() []settingGroup {
 		}
 	}
 	for _, name := range hiddenTools(d.hub.home) {
-		tools.items = append(tools.items, setting{
+		others = append(others, setting{
 			name:    name,
 			options: []string{tr("列出", "Listed"), tr("不列出", "Hidden")},
 			picked:  1,
@@ -456,14 +495,20 @@ func (d *desk) settings() []settingGroup {
 			},
 		})
 	}
-	tools.items = append(tools.items, setting{name: tr("加入工具…", "Add a tool…"), do: func() tea.Cmd {
+	others = append(others, setting{name: tr("加入工具…", "Add a tool…"), do: func() tea.Cmd {
 		d.mode = filling
 		d.form = form{title: tr("要加哪個工具？", "Which tool?"), note: tr("打它的指令。要支援 ACP 才列得出對話", "Type its command. It has to support ACP"), done: d.addTool}
 		d.field.SetValue("")
 		return nil
 	}})
+	if len(tools.items) > 0 {
+		tools.items[0].head = tr("接續指令", "Resume command")
+	}
+	others[0].head = tr("其他工具", "Other tools")
+	tools.items = append(tools.items, others...)
 
-	ignored := settingGroup{name: tr("忽略的對話", "Ignored sessions")}
+	out := []settingGroup{look, list, keys, tools}
+	ignored := settingGroup{name: tr("忽略", "Ignored")}
 	for _, key := range sortedKeys(d.hub.ignored) {
 		name, note := key, tr("對話已經不在了", "the session is gone")
 		if i := slices.IndexFunc(d.hub.hidden, func(s Session) bool { return s.Key() == key }); i >= 0 {
@@ -480,158 +525,206 @@ func (d *desk) settings() []settingGroup {
 			return d.fetch()
 		}})
 	}
-
-	keys := settingGroup{name: tr("按鍵", "Keys")}
-	for _, a := range actions {
-		note := ""
-		if conf.Keys.of(a) != a.key {
-			note = tr("原本是 ", "was ") + keyName(a.key)
-		}
-		keys.items = append(keys.items, setting{name: tr(a.zh, a.en), value: keyName(conf.Keys.of(a)), note: note, do: func() tea.Cmd {
-			d.mode = binding
-			d.form = form{title: fmt.Sprintf(tr("「%s」要用哪個鍵？", "Which key for “%s”?"), tr(a.zh, a.en)), note: tr("直接按下那個鍵。撞到別的動作就對調", "Press the key. If another action has it, the two swap"), action: a}
-			return nil
-		}})
-	}
-	if len(conf.Keys) > 0 {
-		keys.items = append(keys.items, setting{name: tr("全部還原預設", "Reset all keys"), do: func() tea.Cmd {
-			conf.Keys = nil
-			d.save("keys", nil)
-			return nil
-		}})
-	}
-	out := []settingGroup{look, view, keys, launch, tools}
 	if len(ignored.items) > 0 {
 		out = append(out, ignored)
 	}
 	return out
 }
 
+func (d *desk) sheetAt() settingGroup {
+	gs := d.settings()
+	d.sheet = max(0, min(len(gs)-1, d.sheet))
+	return gs[d.sheet]
+}
+
+func (d *desk) openSheet(i int) {
+	n := len(d.settings())
+	d.sheet, d.pick, d.scroll, d.follow = (i%n+n)%n, 0, 0, true
+}
+
+// pickTool 選到「其他工具」裡的 name，它上面也有同名的接續指令
 func (d *desk) pickTool(name string) {
-	want := tr("其他工具", "Other tools")
-	idx := 0
-	for _, g := range d.settings() {
-		if g.name == want {
-			for j, s := range g.items {
-				if s.name == name {
-					d.pick = idx + j
-					return
-				}
-			}
+	d.sheet = toolSheet
+	for j, s := range d.settings()[toolSheet].items {
+		if s.name == name && len(s.options) > 0 {
+			d.pick = j
+			return
 		}
-		idx += len(g.items)
 	}
+}
+
+// arrangeAt 是「自己排…」在外觀分頁的第幾項
+func (d *desk) arrangeAt() int {
+	return slices.IndexFunc(d.settings()[0].items, func(s setting) bool { return s.value == tr("自己排…", "Arrange…") })
 }
 
 func (d *desk) settingAt(idx int) *setting {
-	if idx < 0 {
+	g := d.sheetAt()
+	if idx < 0 || idx >= len(g.items) {
 		return nil
 	}
-	for _, g := range d.settings() {
-		if idx < len(g.items) {
-			s := g.items[idx]
-			return &s
-		}
-		idx -= len(g.items)
-	}
-	return nil
+	return &g.items[idx]
 }
 
-// settingLines 排好設定頁，at 是選中的在第幾列
-func (d *desk) settingLines(w int) (out []line, at int) {
-	const gap = 2
-	n, i := min(32, w/2), 0
-	room := w - n - gap
-	groups := d.settings()
-	total := 0
-	for _, g := range groups {
-		total += len(g.items)
+func (d *desk) settingCount() int { return len(d.sheetAt().items) }
+
+// sheetLine 是設定頁的標題列，每個分頁一格
+func (d *desk) sheetLine(w int) line {
+	gs := d.settings()
+	n := len(gs)
+	tab := func(i int) run {
+		r := run{text: " " + gs[i].name + " ", ink: inkDim, key: settingKey + "tab:" + strconv.Itoa(i)}
+		if i == d.sheet {
+			r.ink, r.bold, r.chip = inkMain, true, true
+		}
+		return r
 	}
-	d.pick = max(0, min(total-1, d.pick))
-	for _, g := range groups {
-		if out != nil {
+	var tabs line
+	for i := range gs {
+		tabs = append(tabs, tab(i), run{text: " "})
+	}
+	out := append(line{{text: tr("設定", "Settings"), ink: inkTitle, bold: true}, {text: "  "}}, tabs...)
+	if out.cells() > w { // 放不下先拿掉「設定」，還放不下才只留目前這頁
+		out = tabs
+	}
+	if out.cells() > w {
+		prev, next := settingKey+"tab:"+strconv.Itoa((d.sheet+n-1)%n), settingKey+"tab:"+strconv.Itoa((d.sheet+1)%n)
+		out = line{{text: "‹", ink: inkDim, key: prev}, {text: " "}, tab(d.sheet), {text: " "}, {text: "›", ink: inkDim, key: next}, {text: fmt.Sprintf("  %d/%d ", d.sheet+1, n), ink: inkFaint}}
+	}
+	return append(out, run{text: strings.Repeat("─", max(0, w-out.cells())), ink: inkRule})
+}
+
+// settingLines 排好目前這個分頁，選中的那項從 at 列到 end 列。
+// 有選項的段落（小標題之間算一段），項目之間空一列，換列的選項和附註才看得出屬於哪一項；
+// 按鍵、接續指令這種對照表不空；rows 放不下就都不空
+func (d *desk) settingLines(w, rows int) (out []line, at, end int) {
+	g := d.sheetAt()
+	d.pick = max(0, min(len(g.items)-1, d.pick))
+	labelW, valueW := 0, 0
+	for _, s := range g.items {
+		labelW, valueW = max(labelW, cells(s.name)), max(valueW, s.width())
+	}
+	labelW = min(labelW+4, max(w/2, w-valueW)) // 值那邊用不完的空間才讓給名稱
+	pad := func(l line) line { return append(line{{text: strings.Repeat(" ", labelW)}}, l...) }
+	type block struct {
+		lines []line
+		row   int
+	}
+	blocks := make([]block, len(g.items))
+	part, choices := make([]int, len(g.items)), []bool{false}
+	n := 0
+	for i, s := range g.items {
+		b := &blocks[i]
+		if s.head != "" && i > 0 {
+			choices = append(choices, false)
+		}
+		part[i] = len(choices) - 1
+		choices[part[i]] = choices[part[i]] || len(s.options) > 0
+		if s.head != "" {
+			if i > 0 {
+				b.lines = append(b.lines, nil)
+			}
+			b.lines = append(b.lines, line{{text: s.head, ink: inkTitle, bold: true}})
+		}
+		b.row = len(b.lines)
+		rows, spill := settingRow(s, i, labelW, w-labelW)
+		b.lines = append(b.lines, rows...)
+		if spill {
+			for _, l := range wrap(line{{text: s.note, ink: inkFaint}}, w-labelW) {
+				b.lines = append(b.lines, pad(l))
+			}
+		}
+		if s.under != nil {
+			if u := s.under(w - labelW); len(u) > 0 {
+				b.lines = append(b.lines, pad(u))
+			}
+		}
+		n += len(b.lines)
+	}
+	gap := func(i int) bool { return i > 0 && g.items[i].name != "" && g.items[i].head == "" && choices[part[i]] }
+	gaps := 0
+	for i := range g.items {
+		if gap(i) {
+			gaps++
+		}
+	}
+	airy := n+gaps <= rows
+	for i, b := range blocks {
+		if airy && gap(i) {
 			out = append(out, nil)
 		}
-		out = append(out, line{{text: g.name, ink: inkTitle, bold: true}})
-		for _, s := range g.items {
-			if i == d.pick {
-				at = len(out)
-			}
-			key := settingKey + strconv.Itoa(i)
-			row := optionRow(s.name, n, gap, room, key, s.options, s.picked, func(j int) string {
-				return fmt.Sprintf("%s%d:%d", settingKey, i, j)
-			}, s.value, s.note)
-			out = append(out, row)
-			i++
+		if i == d.pick {
+			at, end = len(out)+b.row, len(out)+len(b.lines)-1
 		}
+		out = append(out, b.lines...)
 	}
-	return out, at
+	return out, at, end
 }
 
-// optionRow 排一列設定：有 options 且放得下就橫向全列，否則退回單值加備註
-func optionRow(name string, labelW, gap, room int, rowKey string, options []string, picked int, optKey func(int) string, fallback, note string) line {
-	row := line{{text: padRight(name, labelW) + strings.Repeat(" ", gap), ink: inkBody, key: rowKey}}
-	optGap, optNeed := 0, 0
-	if len(options) > 0 {
-		base := 0
-		if picked >= 0 && picked < len(options) {
-			base = 2
-		}
-		for _, opt := range options {
-			base += cells(opt)
-		}
-		for _, g := range []int{2, 1} {
-			if need := base + g*(len(options)-1); need <= room {
-				optGap, optNeed = g, need
-				break
-			}
-		}
+// settingRow 是一項的那幾列：選項全列出來，● 是選中的，放不下就換列。
+// note 接在後面放不下時 spill，改寫在下一列，不截成看不懂的半句
+func settingRow(s setting, i, labelW, room int) (rows []line, spill bool) {
+	rowKey := settingKey + strconv.Itoa(i)
+	cur, used := line{{text: padRight(trim(s.name, labelW-2), labelW), ink: inkMain, key: rowKey}}, 0
+	if len(s.options) == 0 {
+		v := trim(s.value, room)
+		cur, used = append(cur, run{text: v, ink: inkMain, bold: true, key: rowKey}), cells(v)
 	}
-	appendNote := func(rest int, key string) {
-		if rest <= 0 {
-			return
+	for j, o := range s.options {
+		mark, ink := "○ ", inkDim
+		if j == s.picked {
+			mark, ink = "● ", inkMain
 		}
-		text := strings.Repeat(" ", rest)
-		if note != "" && rest > 4 {
-			if t := trim(note, rest-3); t != "…" {
-				text = padRight("   "+t, rest)
-			}
+		r := run{text: mark + trim(o, room-2), ink: ink, bold: j == s.picked, key: fmt.Sprintf("%s%d:%d", settingKey, i, j)}
+		if used > 0 && used+2+cells(r.text) > room {
+			rows, cur, used = append(rows, cur), line{{text: strings.Repeat(" ", labelW)}}, 0
 		}
-		row = append(row, run{text: text, ink: inkFaint, key: key})
+		if used > 0 {
+			cur, used = append(cur, run{text: "  "}), used+2
+		}
+		cur, used = append(cur, r), used+cells(r.text)
 	}
-	if optGap > 0 {
-		sep := strings.Repeat(" ", optGap)
-		for j, opt := range options {
-			if j > 0 {
-				row = append(row, run{text: sep})
-			}
-			k := optKey(j)
-			if j == picked {
-				row = append(row, run{text: "[", ink: inkTitle, key: k}, run{text: opt, ink: inkMain, bold: true, key: k}, run{text: "]", ink: inkTitle, key: k})
-			} else {
-				row = append(row, run{text: opt, ink: inkFaint, key: k})
-			}
-		}
-		appendNote(room-optNeed, "")
-	} else {
-		val := fallback
-		if len(options) > 0 && picked >= 0 && picked < len(options) {
-			val = options[picked]
-		}
-		if note == val {
-			note = ""
-		}
-		val = trim(val, room)
-		row = append(row, run{text: val, ink: inkMain, bold: true, key: rowKey})
-		appendNote(room-cells(val), rowKey)
+	if s.note != "" && cells(s.note) <= room-used-3 {
+		cur = append(cur, run{text: "   " + s.note, ink: inkFaint, key: rowKey})
+	} else if s.note != "" {
+		spill = true
 	}
-	return row
+	return append(rows, cur), spill
 }
 
-func (d *desk) settingCount() int {
-	n := 0
-	for _, g := range d.settings() {
-		n += len(g.items)
+// hintSample 是清單底列現在的樣子。設定頁的底列換成設定用的提示，所以寫在選項底下給人對照
+func (d *desk) hintSample(w int) line {
+	hs, _, _ := d.fitHints(d.listHints(), d.hub.conf.Hints)
+	var out line
+	for _, h := range hs {
+		key, gap := d.label(h.key), ""
+		if len(out) > 0 {
+			gap = "   "
+		}
+		if out.cells()+cells(gap+key)+1+cells(h.what) > w-2 {
+			return append(out, run{text: " …", ink: inkFaint})
+		}
+		out = append(out, run{text: gap}, run{text: key, ink: inkDim, bold: true}, run{text: " " + h.what, ink: inkFaint})
+	}
+	return out
+}
+
+func (s setting) optionsWidth() int {
+	n := 2 * (len(s.options) - 1)
+	for _, o := range s.options {
+		n += cells(o) + 2
+	}
+	return n
+}
+
+// width 是名稱以外，選項或值連同附註全寫出來要幾格
+func (s setting) width() int {
+	n := cells(s.value)
+	if len(s.options) > 0 {
+		n = s.optionsWidth()
+	}
+	if s.note != "" {
+		n += 3 + cells(s.note)
 	}
 	return n
 }
@@ -662,6 +755,7 @@ func (d *desk) hiddenHintIDs() []string {
 	return out
 }
 
+// hintPreset 是底列提示用哪個檔位：0 預設、1 精簡、2 全部隱藏、-1 自己排的
 func (d *desk) hintPreset() int {
 	if d.hub.conf.Hints == nil {
 		return 0
@@ -682,13 +776,9 @@ func (d *desk) applyHintPreset(i int) {
 		d.hub.conf.Hints = nil
 		d.save("hints", nil)
 	case 1:
-		v := slices.Clone(minimalHintIDs)
-		d.hub.conf.Hints = &v
-		d.save("hints", v)
+		d.saveHints(minimalHintIDs)
 	case 2:
-		v := []string{}
-		d.hub.conf.Hints = &v
-		d.save("hints", v)
+		d.saveHints([]string{})
 	}
 }
 
@@ -698,12 +788,11 @@ func (d *desk) saveHints(ids []string) {
 	d.save("hints", v)
 }
 
-func (d *desk) hintRowCount() int { return 1 + len(hintItems) }
+func (d *desk) hintRowCount() int { return len(hintItems) }
 
 func (d *desk) hintLines(w int) (out []line, at int) {
 	active, hidden := d.activeHintIDs(), d.hiddenHintIDs()
-	total := 1 + len(active) + len(hidden)
-	d.hintPick = max(0, min(total-1, d.hintPick))
+	d.hintPick = max(0, min(len(active)+len(hidden)-1, d.hintPick))
 
 	// 一個提示一個提示地折行，鍵名和說明才不會拆開
 	prevHead := tr("預覽", "Preview")
@@ -747,31 +836,12 @@ func (d *desk) hintLines(w int) (out []line, at int) {
 	out = append(out, line{{text: prevHead, ink: inkTitle, bold: true}})
 	out = append(out, prevLines...)
 
-	out = append(out, nil)
-	if d.hintPick == 0 {
-		at = len(out)
-	}
-	presets := []string{tr("預設", "Default"), tr("精簡", "Minimal"), tr("全部隱藏", "Hide all")}
-	preset := d.hintPreset()
-	const gap = 2
-	labelW := min(14, w/3)
-	room := max(1, w-labelW-gap)
-	customText := ""
-	if preset < 0 {
-		customText = fmt.Sprintf(tr("自訂（%d 項）", "Custom (%d)"), len(active))
-	}
-	pRow := optionRow(tr("檔位", "Preset"), labelW, gap, room, hintKey+"0", presets, preset, func(j int) string {
-		return fmt.Sprintf("%sp:%d", hintKey, j)
-	}, customText, customText)
-	out = append(out, pRow)
-
 	keyW := 8
 	arrowW := 6
 	if w < 30 {
 		arrowW = 0
 	}
 	nameW := max(6, w-4-keyW-arrowW-2)
-	rowIdx := 1
 
 	out = append(out, nil, line{{text: tr("顯示中（依序）", "Shown (in order)"), ink: inkTitle, bold: true}, {text: tr("   ←→ 調順序  Enter 關閉", "   ←→ reorder  Enter hide"), ink: inkFaint}})
 	if len(active) == 0 {
@@ -779,10 +849,10 @@ func (d *desk) hintLines(w int) (out []line, at int) {
 	}
 	for i, id := range active {
 		h, _ := hintByID(id)
-		if rowIdx == d.hintPick {
+		if i == d.hintPick {
 			at = len(out)
 		}
-		rk := hintKey + strconv.Itoa(rowIdx)
+		rk := hintKey + strconv.Itoa(i)
 		row := line{
 			{text: padRight(fmt.Sprintf("#%d", i+1), 4) + padRight(trim(tr(h.zh, h.en), nameW), nameW) + "  ", ink: inkBody, key: rk},
 			{text: padRight(trim(d.label(h.key), keyW), keyW), ink: inkDim, key: rk},
@@ -799,23 +869,21 @@ func (d *desk) hintLines(w int) (out []line, at int) {
 			row = append(row, up, dn)
 		}
 		out = append(out, row)
-		rowIdx++
 	}
 
 	if len(hidden) > 0 {
 		out = append(out, nil, line{{text: tr("未顯示", "Hidden"), ink: inkTitle, bold: true}, {text: tr("   Enter 開啟", "   Enter show"), ink: inkFaint}})
-		for _, id := range hidden {
+		for j, id := range hidden {
 			h, _ := hintByID(id)
-			if rowIdx == d.hintPick {
+			if len(active)+j == d.hintPick {
 				at = len(out)
 			}
-			rk := hintKey + strconv.Itoa(rowIdx)
+			rk := hintKey + strconv.Itoa(len(active)+j)
 			row := line{
 				{text: padRight("—", 4) + padRight(trim(tr(h.zh, h.en), nameW), nameW) + "  ", ink: inkFaint, key: rk},
 				{text: padRight(trim(d.label(h.key), keyW), keyW), ink: inkFaint, key: rk},
 			}
 			out = append(out, row)
-			rowIdx++
 		}
 	}
 	return out, at
@@ -824,7 +892,6 @@ func (d *desk) hintLines(w int) (out []line, at int) {
 func (d *desk) hintPress(key string) tea.Cmd {
 	d.follow = true
 	active, hidden := d.activeHintIDs(), d.hiddenHintIDs()
-	total := 1 + len(active) + len(hidden)
 	moveActive := func(idx, delta int) {
 		to := idx + delta
 		if idx < 0 || idx >= len(active) || to < 0 || to >= len(active) {
@@ -832,16 +899,10 @@ func (d *desk) hintPress(key string) tea.Cmd {
 		}
 		active[idx], active[to] = active[to], active[idx]
 		d.saveHints(active)
-		d.hintPick = 1 + to
+		d.hintPick = to
 	}
 	if rest, ok := strings.CutPrefix(key, hintKey); ok {
 		d.follow = false
-		if pStr, ok := strings.CutPrefix(rest, "p:"); ok {
-			p, _ := strconv.Atoi(pStr)
-			d.hintPick = 0
-			d.applyHintPreset(p)
-			return nil
-		}
 		if uStr, ok := strings.CutPrefix(rest, "u:"); ok {
 			idx, _ := strconv.Atoi(uStr)
 			moveActive(idx, -1)
@@ -855,35 +916,16 @@ func (d *desk) hintPress(key string) tea.Cmd {
 		d.hintPick, _ = strconv.Atoi(rest)
 		key = "enter"
 	} else if at := d.hintPick; scrolled(&at, key, d.rows()) {
-		d.hintPick = max(0, min(total-1, at))
+		d.hintPick = max(0, min(len(active)+len(hidden)-1, at))
 		return nil
 	}
 	switch key {
 	case "esc", "q", ",":
 		d.mode, d.scroll, d.follow, d.dirty = atSettings, 0, true, true
+		d.sheet, d.pick = 0, d.arrangeAt()
 		return nil
 	}
-	switch {
-	case d.hintPick == 0:
-		p := d.hintPreset()
-		switch key {
-		case "left", "h":
-			if p < 0 {
-				d.applyHintPreset(0)
-			} else {
-				d.applyHintPreset(max(0, p-1))
-			}
-		case "right", "l":
-			if p < 0 {
-				d.applyHintPreset(1)
-			} else {
-				d.applyHintPreset(min(2, p+1))
-			}
-		case "enter", "space":
-			d.applyHintPreset((p + 1) % 3)
-		}
-	case d.hintPick <= len(active):
-		idx := d.hintPick - 1
+	if idx := d.hintPick; idx < len(active) {
 		switch key {
 		case "left", "h", "shift+up", "[":
 			moveActive(idx, -1)
@@ -892,18 +934,16 @@ func (d *desk) hintPress(key string) tea.Cmd {
 		case "enter", "space":
 			active = slices.Delete(active, idx, idx+1)
 			d.saveHints(active)
-			if len(active) > 0 && d.hintPick > len(active) {
-				d.hintPick = len(active)
+			if len(active) > 0 && d.hintPick >= len(active) {
+				d.hintPick = len(active) - 1
 			}
 		}
-	default:
-		j := d.hintPick - 1 - len(active)
-		if j >= 0 && j < len(hidden) && (key == "enter" || key == "space") {
-			active = append(active, hidden[j])
-			d.saveHints(active)
-			if j < len(hidden)-1 {
-				d.hintPick++ // 留在下一筆未顯示項，連按不會倒退或跨區
-			}
+		return nil
+	}
+	if j := d.hintPick - len(active); j < len(hidden) && (key == "enter" || key == "space") {
+		d.saveHints(append(active, hidden[j]))
+		if j < len(hidden)-1 {
+			d.hintPick++ // 留在下一筆未顯示項，連按不會倒退或跨區
 		}
 	}
 	return nil
@@ -911,27 +951,43 @@ func (d *desk) hintPress(key string) tea.Cmd {
 
 func (d *desk) settingPress(key string) tea.Cmd {
 	d.follow = true
-	at := d.pick
+	switch key {
+	case "]", "tab":
+		d.openSheet(d.sheet + 1)
+		return nil
+	case "[", "shift+tab":
+		d.openSheet(d.sheet - 1)
+		return nil
+	case "esc", "q", ",":
+		d.turn(atList)
+		return nil
+	}
 	if rest, ok := strings.CutPrefix(key, settingKey); ok {
-		if rowStr, optStr, hasOpt := strings.Cut(rest, ":"); hasOpt {
-			rowIdx, _ := strconv.Atoi(rowStr)
-			optIdx, _ := strconv.Atoi(optStr)
-			d.pick, d.follow = rowIdx, false
-			if s := d.settingAt(d.pick); s != nil && optIdx >= 0 && optIdx < len(s.options) {
-				return s.choose(optIdx)
+		if tab, ok := strings.CutPrefix(rest, "tab:"); ok {
+			i, _ := strconv.Atoi(tab)
+			d.openSheet(i)
+			return nil
+		}
+		row, opt, hasOpt := strings.Cut(rest, ":")
+		d.pick, _ = strconv.Atoi(row)
+		d.follow = false
+		if hasOpt {
+			j, _ := strconv.Atoi(opt)
+			if s := d.settingAt(d.pick); s != nil && j >= 0 && j < len(s.options) {
+				return s.choose(j)
 			}
 			return nil
 		}
-		d.pick, _ = strconv.Atoi(rest)
-		d.follow, key = false, "enter"
-	} else if scrolled(&at, key, d.rows()) {
-		if n := d.settingCount(); n > 0 {
-			d.pick = max(0, min(n-1, at))
-		}
+		key = "enter"
+	} else if at := d.pick; scrolled(&at, key, d.rows()) {
+		d.pick = max(0, min(d.settingCount()-1, at))
 		return nil
 	}
 	s := d.settingAt(d.pick)
-	if s != nil && len(s.options) > 0 {
+	if s == nil {
+		return nil
+	}
+	if len(s.options) > 0 {
 		switch key {
 		case "left", "h":
 			return s.choose(max(0, s.picked-1))
@@ -939,18 +995,11 @@ func (d *desk) settingPress(key string) tea.Cmd {
 			return s.choose(min(len(s.options)-1, s.picked+1))
 		case "enter", "space":
 			return s.choose((s.picked + 1) % len(s.options))
-		case "esc", "q", ",":
-			d.turn(atList)
 		}
 		return nil
 	}
-	switch key {
-	case "enter", "space", "right", "l":
-		if s != nil && s.do != nil {
-			return s.do()
-		}
-	case "esc", "left", "h", "q", ",":
-		d.turn(atList)
+	if (key == "enter" || key == "space") && s.do != nil {
+		return s.do()
 	}
 	return nil
 }

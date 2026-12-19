@@ -134,7 +134,7 @@ func (d *desk) runs(f *frame, y, at, end int, l line, b brush) int {
 			ink = whiteColor
 		}
 		at = d.canvas.put(y, at, end, s, ink, r.bold || b.on && r.ink == inkName)
-		if r.ink != inkHit && r.key != onField && !hot {
+		if r.ink != inkHit && r.key != onField && !hot && !r.chip {
 			continue
 		}
 		for i := from; i < at; i++ {
@@ -143,6 +143,8 @@ func (d *desk) runs(f *frame, y, at, end int, l line, b brush) int {
 				if r.color != (rgb{}) {
 					c.bg = r.color
 				}
+			} else if r.chip {
+				c.bg = mix(c.bg, f.accent, .55)
 			} else if r.key == onField {
 				c.bg = mix(c.bg, whiteColor, .09)
 			} else if hot {

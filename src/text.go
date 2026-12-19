@@ -237,6 +237,7 @@ type run struct {
 	bold  bool
 	color rgb
 	key   string // 點下去等於按這個鍵
+	chip  bool   // 選中的選項或分頁，鋪一塊底色
 	tag   int    // 這是第幾句的開頭，-1 是它的回覆；搜尋要捲過去時用
 	mute  bool   // 排版用的，複製時不要
 	cont  glue   // 折行折出來的，複製時接回上一行

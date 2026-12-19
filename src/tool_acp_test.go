@@ -233,14 +233,12 @@ func TestACPValidationImposterAndNamedVisibility(t *testing.T) {
 		t.Fatalf("toolChoices missing omp: %v", d.toolChoices())
 	}
 	foundInSettings := false
-	for _, g := range d.settings() {
-		for _, s := range g.items {
-			if s.name == "omp" && len(s.options) > 0 {
-				foundInSettings = true
-			}
+	for _, s := range d.settings()[toolSheet].items {
+		if s.name == "omp" && len(s.options) > 0 {
+			foundInSettings = true
 		}
 	}
 	if !foundInSettings {
-		t.Fatal("settings missing omp in named-only mode")
+		t.Fatal("settings Tools sheet missing omp in named-only mode")
 	}
 }

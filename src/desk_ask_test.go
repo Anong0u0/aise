@@ -196,7 +196,6 @@ func TestAskDays(t *testing.T) {
 	d.regroup()
 	d.settle(old)
 
-	// 預設 14 天：只算 recent，不算 old
 	if d.askOf(recent) == "" || d.askOf(old) != "" {
 		t.Fatalf("預設 14 天：recent=%q old=%q", d.askOf(recent), d.askOf(old))
 	}
@@ -206,16 +205,8 @@ func TestAskDays(t *testing.T) {
 	// 透過設定頁循環：14 → 30 → 不限 → 7 → 14
 	choose := func(name string) {
 		t.Helper()
-		if d.mode != atSettings {
-			press(d, ",")
-		}
-		screen(d)
 		list, _, _ := d.widths()
-		i := slices.IndexFunc(d.strips, func(s strip) bool { return s.x > list && len(s.l) > 1 && strings.TrimSpace(s.l[0].text) == name })
-		if i < 0 {
-			t.Fatalf("設定頁找不到 %q", name)
-		}
-		click(d, list+5, d.strips[i].y)
+		click(d, list+5, openSetting(t, d, name).y)
 	}
 	choose("在等你回")
 	if d.hub.conf.Ask.days() != 30 || d.askOf(old) == "" {
@@ -254,26 +245,19 @@ func TestFooterHints(t *testing.T) {
 		if d.mode == atHints {
 			return
 		}
-		if d.mode != atSettings {
-			press(d, ",")
-		}
-		screen(d)
 		list, _, _ := d.widths()
-		i := slices.IndexFunc(d.strips, func(s strip) bool {
-			return s.x > list && len(s.l) > 1 && strings.TrimSpace(s.l[0].text) == "底列提示"
-		})
-		if i < 0 {
-			t.Fatal("設定頁沒有「底列提示」")
-		}
-		click(d, list+5, d.strips[i].y)
+		click(d, list+5, openSetting(t, d, "自己排…").y)
 		if d.mode != atHints {
-			t.Fatalf("點底列提示未進獨立編輯頁：mode=%d", d.mode)
+			t.Fatalf("點自己排未進編輯頁：mode=%d", d.mode)
 		}
 	}
 	choosePreset := func(label string) {
 		t.Helper()
-		openHints()
-		clickOn(t, d, label, d.sky.rows)
+		if d.mode == atHints {
+			press(d, "esc")
+		}
+		x, y := find(t, d, " "+label+" ", openSetting(t, d, "底列提示").y)
+		click(d, x+1, y)
 	}
 	chooseItem := func(name string) {
 		t.Helper()
@@ -302,46 +286,63 @@ func TestFooterHints(t *testing.T) {
 		}
 	}
 
-	// 1. 進編輯頁看得到即時預覽與檔位；Esc 回設定頁且游標留在「底列提示」
 	openHints()
-	if s := screen(d); !strings.Contains(s, "預覽") || !strings.Contains(s, "精簡") || !strings.Contains(s, "顯示中") {
-		t.Fatalf("底列提示編輯頁缺少預覽／檔位／分區：\n%s", s)
+	if s := screen(d); !strings.Contains(s, "預覽") || !strings.Contains(s, "顯示中") {
+		t.Fatalf("底列提示編輯頁缺少預覽／分區：\n%s", s)
 	}
-	if press(d, "esc"); d.mode != atSettings || d.settingAt(d.pick).name != "底列提示" {
-		t.Fatalf("Esc 未回設定頁底列提示項：mode=%d pick=%v", d.mode, d.settingAt(d.pick))
+	if press(d, "esc"); d.mode != atSettings || d.sheet != 0 || d.settingAt(d.pick).value != "自己排…" {
+		t.Fatalf("Esc 未回外觀分頁自己排：mode=%d sheet=%d pick=%v", d.mode, d.sheet, d.settingAt(d.pick))
 	}
 
-	// 2. 精簡檔位：一鍵套用並即時更新預覽；在「未顯示」區連按 Enter 依序開啟不倒退不跨區，在「顯示中」末尾連按 Enter 關閉不跨區
 	choosePreset("精簡")
 	if d.hub.conf.Hints == nil || !slices.Equal(*d.hub.conf.Hints, minimalHintIDs) {
 		t.Fatalf("精簡檔位 = %v", d.hub.conf.Hints)
 	}
-	if s := screen(d); !strings.Contains(s, "Enter 接續") || !strings.Contains(s, "q 離開") {
-		t.Errorf("編輯頁預覽未更新：\n%s", s)
+	if openHints(); !strings.Contains(screen(d), "Enter 接續") || !strings.Contains(screen(d), "q 離開") {
+		t.Errorf("編輯頁預覽未更新：\n%s", screen(d))
 	}
-	// 精簡有 7 項（1..7），未顯示從 8 開始：8=move、9=read、10=fold；停在 9(read) 連按兩次 Enter 應依序開 read、fold，不可倒退開 move
-	d.hintPick = 9
+	// 精簡有 7 項（0..6），未顯示從 7 開始：7=move、8=read、9=fold；停在 8(read) 連按兩次 Enter 應依序開 read、fold，不可倒退開 move
+	d.hintPick = 8
 	press(d, "enter")
-	if got := d.activeHintIDs(); got[len(got)-1] != "read" || d.hintPick != 10 {
+	if got := d.activeHintIDs(); got[len(got)-1] != "read" || d.hintPick != 9 {
 		t.Fatalf("未顯示開啟 read 後游標錯誤：active=%v pick=%d", got, d.hintPick)
 	}
 	press(d, "enter")
-	if got := d.activeHintIDs(); got[len(got)-1] != "fold" || d.hintPick != 11 {
+	if got := d.activeHintIDs(); got[len(got)-1] != "fold" || d.hintPick != 10 {
 		t.Fatalf("未顯示連按開啟 fold 後游標錯誤：active=%v pick=%d", got, d.hintPick)
 	}
-	// 停在顯示中最後一項（9=fold）連按兩次 Enter 應先關 fold 再關 read，不可跨進未顯示區
-	d.hintPick = len(d.activeHintIDs())
+	// 停在顯示中最後一項（fold）連按兩次 Enter 應先關 fold 再關 read，不可跨進未顯示區
+	d.hintPick = len(d.activeHintIDs()) - 1
 	press(d, "enter")
-	if got := d.activeHintIDs(); slices.Contains(got, "fold") || d.hintPick != len(got) {
+	if got := d.activeHintIDs(); slices.Contains(got, "fold") || d.hintPick != len(got)-1 {
 		t.Fatalf("關閉最後顯示項後游標不應跨入未顯示區：active=%v pick=%d", got, d.hintPick)
 	}
 	press(d, "enter")
-	if got := d.activeHintIDs(); slices.Contains(got, "read") || d.hintPick != len(got) {
+	if got := d.activeHintIDs(); slices.Contains(got, "read") || d.hintPick != len(got)-1 {
 		t.Fatalf("連關顯示中末尾項失敗：active=%v pick=%d", got, d.hintPick)
+	}
+
+	// 自己排過再換成檔位，這次開著時切回「自訂」找得回剛才的排法
+	mine := []string{"find", "name"}
+	d.saveHints(mine)
+	choosePreset("預設")
+	if d.hub.conf.Hints != nil {
+		t.Fatalf("換成預設檔位後 hints = %v", *d.hub.conf.Hints)
+	}
+	if choosePreset("自訂"); d.hub.conf.Hints == nil || !slices.Equal(*d.hub.conf.Hints, mine) {
+		t.Fatalf("切回自訂沒找回剛才的排法：%v", d.hub.conf.Hints)
+	}
+	if s := d.settingAt(d.pick); s.name != "底列提示" || s.options[s.picked] != "自訂" {
+		t.Fatalf("自訂時底列提示選中 %v", s)
+	}
+	press(d, "left")
+	if d.hintPreset() != 2 {
+		t.Fatalf("自訂按 ← 應換成全部隱藏，得 %d", d.hintPreset())
 	}
 
 	// 預覽在預設檔位折行時不可把鍵名與說明拆兩行、折行首不可有空白，且標題不誤稱「省略最後 N 項」
 	choosePreset("預設")
+	openHints()
 	for _, size := range [][2]int{{181, 45}, {100, 30}, {64, 28}} {
 		d.resize(size[0], size[1])
 		_, talk, _ := d.widths()
@@ -360,7 +361,6 @@ func TestFooterHints(t *testing.T) {
 			}
 			for _, r := range ls[i] {
 				if r.bold && r.text != "" {
-					// 鍵名後應緊接說明 run，不會孤零零落在行尾
 					idx := slices.Index(ls[i], r)
 					if idx == len(ls[i])-1 {
 						t.Errorf("%v 預覽第 %d 行把鍵名 %q 與說明拆開：%#v", size, i, r.text, ls[i])
@@ -371,7 +371,6 @@ func TestFooterHints(t *testing.T) {
 	}
 	d.resize(181, 54)
 
-	// 3. 全部隱藏：底列為空，預覽與設定都看得到提示，d.note 與 ? 照常可用
 	choosePreset("全部隱藏")
 	backToList()
 	if got := footer(); got != "" {
@@ -386,7 +385,6 @@ func TestFooterHints(t *testing.T) {
 	}
 	press(d, "esc")
 
-	// 4. 從全部隱藏依序開啟：命名 → 找 → 離開，再用 ← / → / Shift+↑ 直接調順序
 	chooseItem("命名")
 	chooseItem("找")
 	chooseItem("離開")
@@ -394,22 +392,21 @@ func TestFooterHints(t *testing.T) {
 		t.Fatalf("hints = %v", d.hub.conf.Hints)
 	}
 	// 把第 3 項「離開」用 ← 移到第 2 位，再用 Shift+↑ 移到第 1 位，游標要跟著走
-	d.hintPick = 3
+	d.hintPick = 2
 	press(d, "left")
-	if !slices.Equal(*d.hub.conf.Hints, []string{"name", "quit", "find"}) || d.hintPick != 2 {
+	if !slices.Equal(*d.hub.conf.Hints, []string{"name", "quit", "find"}) || d.hintPick != 1 {
 		t.Fatalf("← 上移失敗：hints=%v pick=%d", *d.hub.conf.Hints, d.hintPick)
 	}
 	press(d, "shift+up")
-	if !slices.Equal(*d.hub.conf.Hints, []string{"quit", "name", "find"}) || d.hintPick != 1 {
+	if !slices.Equal(*d.hub.conf.Hints, []string{"quit", "name", "find"}) || d.hintPick != 0 {
 		t.Fatalf("Shift+↑ 上移失敗：hints=%v pick=%d", *d.hub.conf.Hints, d.hintPick)
 	}
-	// 再用 → 移回第 2 位，最後點行尾 ↓ 移回第 3 位
 	press(d, "right")
-	if !slices.Equal(*d.hub.conf.Hints, []string{"name", "quit", "find"}) || d.hintPick != 2 {
+	if !slices.Equal(*d.hub.conf.Hints, []string{"name", "quit", "find"}) || d.hintPick != 1 {
 		t.Fatalf("→ 下移失敗：hints=%v pick=%d", *d.hub.conf.Hints, d.hintPick)
 	}
 	press(d, "right")
-	if !slices.Equal(*d.hub.conf.Hints, []string{"name", "find", "quit"}) || d.hintPick != 3 {
+	if !slices.Equal(*d.hub.conf.Hints, []string{"name", "find", "quit"}) || d.hintPick != 2 {
 		t.Fatalf("再按 → 下移失敗：hints=%v pick=%d", *d.hub.conf.Hints, d.hintPick)
 	}
 	// 點第 2 項的 ↑ 按鈕把「找」移到第 1 位
@@ -419,7 +416,7 @@ func TestFooterHints(t *testing.T) {
 	if !slices.Equal(*d.hub.conf.Hints, []string{"find", "name", "quit"}) {
 		t.Fatalf("點 ↑ 調序失敗：hints=%v", *d.hub.conf.Hints)
 	}
-	d.hintPick = 1
+	d.hintPick = 0
 	press(d, "right")
 	backToList()
 	got := footer()
@@ -437,7 +434,6 @@ func TestFooterHints(t *testing.T) {
 		t.Errorf("關掉「找」後底列：%q", got)
 	}
 
-	// 各寬度在清單與底列提示編輯頁皆不爆版；窄窗自訂檔位退回單值時不得重複印出兩次「自訂」
 	openHints()
 	for _, w := range []int{40, 60, 100, 181} {
 		d.resize(w, 30)
@@ -445,15 +441,6 @@ func TestFooterHints(t *testing.T) {
 			if aw := ansi.StringWidth(l); aw != w {
 				t.Fatalf("編輯頁寬 %d 第 %d 列寬 %d", w, y, aw)
 			}
-		}
-	}
-	if ls, _ := d.hintLines(24); true {
-		var row string
-		for _, r := range ls[slices.IndexFunc(ls, func(l line) bool { return len(l) > 0 && strings.HasPrefix(l[0].text, "檔位") })] {
-			row += r.text
-		}
-		if strings.Count(row, "自訂") != 1 {
-			t.Errorf("窄窗自訂檔位重複印出備註：%q", row)
 		}
 	}
 	backToList()
@@ -476,16 +463,14 @@ func TestFooterHints(t *testing.T) {
 		t.Errorf("窄視窗搜尋時 Esc 清掉搜尋被砍掉：%q", got)
 	}
 	press(d, "esc")
-	// 改過 ? 按鍵後，全部隱藏預覽說明也要跟著顯示新鍵名
 	d.hub.conf.Keys = keymap{"help": "F"}
 	d.resize(181, 54)
 	choosePreset("全部隱藏")
-	if s := screen(d); !strings.Contains(s, "F 仍可用") {
-		t.Errorf("改過 ? 綁定後，全部隱藏預覽仍寫死 ?：\n%s", s)
+	if openHints(); !strings.Contains(screen(d), "F 仍可用") {
+		t.Errorf("改過 ? 綁定後，全部隱藏預覽仍寫死 ?：\n%s", screen(d))
 	}
 	d.hub.conf.Keys = nil
 
-	// 點「預設」還原
 	choosePreset("預設")
 	if d.hub.conf.Hints != nil {
 		t.Errorf("還原預設後 hints 還在：%v", d.hub.conf.Hints)
@@ -496,15 +481,45 @@ func TestFooterHints(t *testing.T) {
 	}
 }
 
-// 設定頁枚舉項直接全列：滑鼠點哪個就選哪個、←→ 左右切換不誤退出、非選項列 ← 仍退出、自訂天數照顯示、極窄不爆版
+// 設定頁分頁、選項直接全列：滑鼠點哪個就選哪個、←→ 只換值、非選項列 ← 不離開、[ ] 換分頁、自訂天數照顯示、極窄不爆版
 func TestSettingsInlineOptions(t *testing.T) {
 	d := fakeDesk(t, 4, 1)
 	d.resize(181, 54)
 	press(d, ",")
 	s := screen(d)
-	for _, want := range []string{"中文", "English", "大字", "一般字", "選中對話", "現在", "7 天", "14 天", "30 天", "不限"} {
+	for _, want := range []string{"外觀", "清單", "按鍵", "工具", "中文", "English", "大字", "一般字", "跟著選中對話", "現在", "拖分隔線就能改"} {
 		if !strings.Contains(s, want) {
-			t.Errorf("設定頁沒全列出選項 %q：\n%s", want, s)
+			t.Errorf("外觀分頁沒列出 %q：\n%s", want, s)
+		}
+	}
+	// 設定頁的底列是設定用的提示，所以底列提示底下列出清單底列現在的樣子；看得到效果的項目不另寫說明
+	if l := openSetting(t, d, "底列提示"); !strings.Contains(screen(d), "Enter 接續") || strings.Contains(s, "大字寫在天空上") || strings.Contains(s, "視窗要 36 列高") {
+		t.Errorf("底列提示沒附上底列的樣子，或多了說明（y=%d）：\n%s", l.y, s)
+	}
+	if press(d, "right", "right"); strings.Contains(screen(d), "Enter 接續") {
+		t.Errorf("全部隱藏時不該再列出底列的樣子：\n%s", screen(d))
+	}
+	press(d, "left", "left")
+	for _, w := range []int{181, 80, 40} { // 窄的時候放不下就換一列寫，不截成半句
+		if d.resize(w, 30); !strings.Contains(screen(d), "視窗要 36 列高才有大字") {
+			t.Errorf("寬 %d 的矮視窗沒說明為何沒有大字：\n%s", w, screen(d))
+		}
+	}
+	d.resize(181, 54)
+	if press(d, "]"); d.sheet != 1 || !strings.Contains(screen(d), "依專案") {
+		t.Fatalf("按 ] 沒換到清單分頁：sheet=%d", d.sheet)
+	}
+	if press(d, "[", "["); d.sheet != 3 {
+		t.Fatalf("從外觀按 [ 應繞到最後一頁：sheet=%d", d.sheet)
+	}
+	if clickOn(t, d, "外觀", d.sky.rows); d.sheet != 0 || d.mode != atSettings {
+		t.Fatalf("點分頁沒換頁：sheet=%d mode=%d", d.sheet, d.mode)
+	}
+	openSetting(t, d, "在等你回")
+	s = screen(d)
+	for _, want := range []string{"7 天內", "14 天內", "30 天內", "不限"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("清單分頁沒全列出天數 %q：\n%s", want, s)
 		}
 	}
 
@@ -512,7 +527,7 @@ func TestSettingsInlineOptions(t *testing.T) {
 	if d.hub.conf.Ask.days() != 0 {
 		t.Fatalf("點「不限」後 days = %d", d.hub.conf.Ask.days())
 	}
-	clickOn(t, d, "7 天", d.sky.rows)
+	clickOn(t, d, "7 天內", d.sky.rows)
 	if d.hub.conf.Ask.days() != 7 {
 		t.Fatalf("點「7 天」後 days = %d", d.hub.conf.Ask.days())
 	}
@@ -530,38 +545,37 @@ func TestSettingsInlineOptions(t *testing.T) {
 		t.Fatalf("按 ← 沒回 14 天：days=%d", d.hub.conf.Ask.days())
 	}
 
-	clickOn(t, d, "現在", d.sky.rows)
+	openSetting(t, d, "頂欄時間")
+	clickOption(t, d, "現在")
 	if !d.skyNow() {
 		t.Error("點「現在」沒切換頂欄時間")
 	}
-	clickOn(t, d, "選中對話", d.sky.rows)
+	clickOption(t, d, "跟著選中對話")
 	if d.skyNow() {
 		t.Error("點「選中對話」沒切回頂欄時間")
 	}
 
-	// 非選項列（欄寬）按 ← 仍照舊離開設定頁
 	d.pick = 6
-	if press(d, "left"); d.mode != atList {
-		t.Errorf("非選項列按 ← 沒離開設定頁：mode=%d", d.mode)
+	if press(d, "left"); d.mode != atSettings || d.settingAt(d.pick).name != "欄寬" {
+		t.Errorf("非選項列按 ← 離開了設定頁：mode=%d", d.mode)
 	}
 
 	// config 手改非預設天數（21 天）時，設定頁也要列出來並標為選中
 	custom := 21
 	d.hub.conf.Ask.Days = &custom
-	press(d, ",")
-	if s := screen(d); !strings.Contains(s, "21 天") {
+	openSetting(t, d, "在等你回")
+	if s := screen(d); !strings.Contains(s, "21 天內") {
 		t.Errorf("自訂天數 21 天沒顯示在設定頁：\n%s", s)
 	}
 	d.hub.conf.Ask.Days = nil
 
-	// 點選項右側空白不能誤觸發切換
+	openSetting(t, d, "語言")
 	x, y := find(t, d, "English", d.sky.rows)
 	click(d, x+cells("English")+3, y)
 	if english {
 		t.Error("點 English 右側空白誤切換語言")
 	}
 
-	// 極窄視窗（40/64/68/100/181）不爆版，且沒有黏在選項後的孤立省略號
 	for _, w := range []int{40, 64, 68, 100, 181} {
 		d.resize(w, 30)
 		d.t = 9
@@ -573,12 +587,72 @@ func TestSettingsInlineOptions(t *testing.T) {
 		if s := screen(d); strings.Contains(s, "一般字…") || strings.Contains(s, "一般字 …") {
 			t.Errorf("寬 %d 出現多餘省略號：\n%s", w, s)
 		}
-		if w == 100 {
-			if s := screen(d); !strings.Contains(s, "7 天") || !strings.Contains(s, "不限") {
-				t.Errorf("100 寬應能橫向全列天數選項：\n%s", s)
+	}
+	d.resize(100, 30)
+	if openSetting(t, d, "在等你回"); !strings.Contains(screen(d), "7 天內") || !strings.Contains(screen(d), "不限") {
+		t.Errorf("100 寬應能橫向全列天數選項：\n%s", screen(d))
+	}
+	d.resize(64, 30)
+	openSetting(t, d, "在等你回")
+	for _, want := range []string{"○ 7 天內", "● 14 天內", "○ 30 天內", "○ 不限"} {
+		if s := screen(d); !strings.Contains(s, want) {
+			t.Errorf("64 寬沒列出 %q：\n%s", want, s)
+		}
+	}
+	if clickOn(t, d, "30 天內", d.sky.rows); d.hub.conf.Ask.days() != 30 {
+		t.Errorf("點換列後的「30 天內」沒換到：days=%d", d.hub.conf.Ask.days())
+	}
+	// 有選項的分頁項目之間空一列；按鍵這種對照表不空；放不下就不空
+	blank := func(sheet, rows int) bool {
+		d.sheet = sheet
+		ls, _, _ := d.settingLines(100, rows)
+		return slices.ContainsFunc(ls, func(l line) bool { return len(l) == 0 })
+	}
+	if !blank(0, 50) || blank(2, 50) || blank(0, 8) {
+		t.Errorf("空行規則不對：外觀=%v 按鍵=%v 矮的外觀=%v", blank(0, 50), blank(2, 50), blank(0, 8))
+	}
+	d.sheet = 0
+	for sheet := range d.settings() {
+		for _, w := range []int{40, 64, 100, 181} {
+			d.resize(w, 24)
+			d.sheet = sheet
+			for y, l := range d.draw() {
+				if aw := ansi.StringWidth(l); aw != w {
+					t.Fatalf("分頁 %d 寬 %d 第 %d 列寬 %d", sheet, w, y, aw)
+				}
 			}
 		}
 	}
+	// 分頁放不下時先拿掉「設定」，還放不下才只留目前這頁和左右箭頭
+	d.sheet = 1
+	must(t, d.hub.Ignore("claude:gone"))
+	d.resize(80, 24)
+	if s := screen(d); !strings.Contains(s, "外觀   清單   按鍵   工具   忽略") || strings.Contains(s, "2/5") {
+		t.Errorf("80 寬五個分頁放得下，不該收成箭頭：\n%s", s)
+	}
+	d.hub.askRule.bad, d.dirty = []string{"[unclosed"}, true
+	if openSetting(t, d, "在等你回"); !strings.Contains(strings.ReplaceAll(screen(d), " ", ""), "寫錯") {
+		t.Errorf("自訂規則寫錯的附註被截掉：\n%s", screen(d))
+	}
+	d.hub.askRule.bad = nil
+	d.resize(40, 30)
+	if s := screen(d); !strings.Contains(s, "外觀   清單   按鍵   工具   忽略") {
+		t.Errorf("40 寬中文五個分頁放得下：\n%s", s)
+	}
+	english, d.dirty = true, true
+	if s := screen(d); !strings.Contains(s, "‹  List  ›  2/5") {
+		t.Errorf("40 寬英文五個分頁應收成箭頭：\n%s", s)
+	}
+	english, d.dirty = false, true
+	// 設定頁開著時左邊一律是清單，選了作息圖要說關掉設定後才換
+	d.resize(181, 54)
+	if openSetting(t, d, "畫面"); strings.Contains(screen(d), "關掉設定後顯示作息圖") {
+		t.Error("畫面是清單時不該有附註")
+	}
+	if d.inChart, d.dirty = true, true; !strings.Contains(screen(d), "關掉設定後顯示作息圖") || !strings.Contains(screen(d), "作息圖裡才看得到") {
+		t.Errorf("選了作息圖卻沒說要關掉設定才看得到：\n%s", screen(d))
+	}
+	d.inChart, d.dirty = false, true
 	// 其他工具切換「列出 / 不列出」時，游標應留在同一工具上（不因上方接續清單增減而跑偏）
 	binDir := t.TempDir()
 	must(t, os.WriteFile(filepath.Join(binDir, "omp"), []byte("#!/bin/sh\n"), 0o755))
@@ -602,6 +676,28 @@ func TestSettingsInlineOptions(t *testing.T) {
 	if s := d.settingAt(d.pick); d.mode != atSettings || s == nil || s.name != "omp" || s.picked != 0 {
 		t.Fatalf("切回列出後游標跑偏：mode=%d s=%v", d.mode, s)
 	}
+	// 接續指令是對照表，有其他工具也不空行；其他工具那段有選項才空
+	ls, _, _ := d.settingLines(100, 50)
+	var names []string // 每列第一格的字，空行是 ""
+	for _, l := range ls {
+		if len(l) == 0 {
+			names = append(names, "")
+		} else {
+			names = append(names, strings.TrimSpace(l[0].text))
+		}
+	}
+	if got := strings.Join(names, "|"); !strings.Contains(got, "接續指令|claude") || strings.Contains(got, "claude||") {
+		t.Errorf("接續指令中間不該空行：%s", got)
+	}
+	// 選中的項目換成好幾列時，換到第二列的值也要捲進畫面
+	english, d.hub.conf.Ask.Days = true, nil
+	d.resize(80, 20)
+	openSetting(t, d, "Waiting for you")
+	d.pick, d.follow = slices.IndexFunc(d.sheetAt().items, func(s setting) bool { return s.name == "Waiting for you" }), true
+	if press(d, "right", "right"); d.hub.conf.Ask.days() != 0 || !strings.Contains(screen(d), "● Any time") {
+		t.Errorf("選到第二列的值卻不在畫面上：days=%d\n%s", d.hub.conf.Ask.days(), screen(d))
+	}
+	english, d.dirty = false, true
 }
 
 // 焦點效果：預設柔光、設定頁依「關 / 柔光 / 光束」切換存檔、光束跨分隔線無跳階、呼吸點底色同步
@@ -612,21 +708,30 @@ func TestFocusLight(t *testing.T) {
 		t.Fatalf("預設焦點效果 = %v，應為柔光", d.focusMode())
 	}
 
-	press(d, ",")
-	s := screen(d)
-	iOff, iSoft, iBeam := strings.Index(s, "關"), strings.Index(s, "[柔光]"), strings.Index(s, "光束")
-	if iOff < 0 || iSoft < 0 || iBeam < 0 || !(iOff < iSoft && iSoft < iBeam) {
-		t.Fatalf("焦點效果選項順序不對：\n%s", s)
+	openSetting(t, d, "焦點效果")
+	if s := d.settingAt(3); s.name != "焦點效果" || !slices.Equal(s.options, []string{"關", "柔光", "光束"}) || s.picked != 1 {
+		t.Fatalf("焦點效果選項不對：%v", s)
 	}
-	clickOn(t, d, "光束", d.sky.rows)
+	// 設定頁也打焦點光，換效果時當場看得到
+	bgAt := func(focus string) rgb {
+		d.hub.conf.Focus, d.dirty = focus, true
+		d.draw()
+		list, _, _ := d.widths()
+		return d.canvas.row(d.sky.rows + 6)[list+10].bg
+	}
+	if off := bgAt("off"); bgAt("") == off || bgAt("beam") == off {
+		t.Error("設定頁沒有焦點光")
+	}
+	d.hub.conf.Focus = ""
+	clickOption(t, d, "光束")
 	if d.focusMode() != focusBeam || !strings.Contains(readFile(t, configPath(d.hub.home)), `"beam"`) {
 		t.Fatalf("切到光束失敗：mode=%v", d.focusMode())
 	}
-	clickOn(t, d, "關", d.sky.rows)
+	clickOption(t, d, "關")
 	if d.focusMode() != focusOff || !strings.Contains(readFile(t, configPath(d.hub.home)), `"off"`) {
 		t.Fatalf("切到關失敗：mode=%v", d.focusMode())
 	}
-	clickOn(t, d, "柔光", d.sky.rows)
+	clickOption(t, d, "柔光")
 	if d.focusMode() != focusSoft || strings.Contains(readFile(t, configPath(d.hub.home)), `"focus"`) {
 		t.Fatalf("切回預設柔光失敗：mode=%v config=%s", d.focusMode(), readFile(t, configPath(d.hub.home)))
 	}
@@ -743,7 +848,7 @@ func TestFocusLight(t *testing.T) {
 	}
 }
 
-// 設定頁「清單與檢視」：持久檢視／篩選狀態皆可在設定頁直接切換、寫入 view.json，且說明鍵名跟隨改鍵更新
+// 設定頁「清單」分頁：檢視和篩選狀態都能在設定頁直接切換，並寫入 view.json
 func TestSettingsViewToggles(t *testing.T) {
 	e := newEnv(t)
 	e.claude("n1", "cli")
@@ -753,52 +858,48 @@ func TestSettingsViewToggles(t *testing.T) {
 	d := newDesk(e.hub)
 	d.resize(181, 54)
 
-	press(d, ",")
+	openSetting(t, d, "分組")
 	s := screen(d)
-	for _, want := range []string{"清單與檢視", "檢視畫面", "清單分組", "清單範圍", "只看工具", "作息圖顯示"} {
+	for _, want := range []string{"畫面", "分組", "範圍", "工具", "作息圖", "在等你回"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("設定頁少了 %q：\n%s", want, s)
 		}
 	}
 
-	// 1. 清單範圍：只看命名 → 含未命名 → 含自動化 → 只看命名
-	clickOn(t, d, "含未命名", d.sky.rows)
+	clickOption(t, d, "含未命名")
 	if !d.unnamed || d.auto || len(d.found) != 2 {
 		t.Fatalf("點含未命名後：unnamed=%v auto=%v found=%d", d.unnamed, d.auto, len(d.found))
 	}
-	clickOn(t, d, "含自動化", d.sky.rows)
+	clickOption(t, d, "含自動化")
 	if !d.unnamed || !d.auto || len(d.found) != 3 {
 		t.Fatalf("點含自動化後：unnamed=%v auto=%v found=%d", d.unnamed, d.auto, len(d.found))
 	}
 
-	// 2. 清單分組：依專案
-	clickOn(t, d, "依專案", d.sky.rows)
+	clickOption(t, d, "依專案")
 	if !d.byProj {
 		t.Error("點依專案沒有切換")
 	}
 
-	// 3. 只看工具：claude → codex → 全部
-	clickOn(t, d, "codex", d.sky.rows)
+	clickOption(t, d, "codex")
 	if d.only != "codex" || len(d.found) != 0 {
 		t.Fatalf("點 codex 後：only=%q found=%d", d.only, len(d.found))
 	}
-	clickOn(t, d, "全部", d.sky.rows)
+	clickOption(t, d, "全部")
 	if d.only != "" || len(d.found) != 3 {
 		t.Fatalf("點全部後：only=%q found=%d", d.only, len(d.found))
 	}
 
-	// 4. 作息圖顯示：只看選中這段
-	clickOn(t, d, "只看選中這段", d.sky.rows)
+	clickOption(t, d, "只看選中這段")
 	if !d.alone {
 		t.Error("點只看選中這段沒有切換")
 	}
 
-	// 5. 檢視畫面：從中間欄進設定切到作息圖，離開設定頁後應重設焦點並直接進入作息圖
+	// 檢視畫面：從中間欄進設定切到作息圖，離開設定頁後應重設焦點並直接進入作息圖
 	press(d, "esc", "right", ",")
 	if d.focus != onTalk {
 		t.Fatalf("測試前提：應在中間欄，拿到 focus=%d", d.focus)
 	}
-	clickOn(t, d, "作息圖", d.sky.rows)
+	clickOption(t, d, "作息圖")
 	if !d.inChart || d.focus != onList {
 		t.Fatalf("點作息圖沒有切換或未重設焦點：inChart=%v focus=%d", d.inChart, d.focus)
 	}
@@ -807,32 +908,53 @@ func TestSettingsViewToggles(t *testing.T) {
 		t.Error("離開設定頁後沒有進入作息圖")
 	}
 
-	// 重開 desk，全部狀態應從 view.json 還原
+	// 重開 desk，全部狀態應從 view.json 還原；檔案裡是真正的 true/false
+	if saved := strings.Join(strings.Fields(readFile(t, e.hub.viewPath())), ""); !strings.Contains(saved, `"byProject":true`) || !strings.Contains(saved, `"listWidth":0`) {
+		t.Errorf("view.json 沒存成 JSON 型別：%s", saved)
+	}
 	again := newDesk(e.hub)
 	if !again.unnamed || !again.auto || !again.byProj || !again.alone || !again.inChart || again.only != "" {
 		t.Fatalf("重開後 view.json 未還原：unnamed=%v auto=%v byProj=%v alone=%v inChart=%v only=%q",
 			again.unnamed, again.auto, again.byProj, again.alone, again.inChart, again.only)
 	}
 
-	// 改鍵後，設定頁「清單與檢視」的按鍵提示要跟著變
-	d.hub.conf.Keys = keymap{"project": "P", "unnamed": "U", "auto": "A", "tool": "T", "only": "V"}
-	press(d, ",")
-	s = screen(d)
-	for _, want := range []string{"按 P 切換", "按 U / A 切換", "按 T 切換", "按 V 切換"} {
-		if !strings.Contains(s, want) {
-			t.Errorf("改鍵後說明未同步更新 %q：\n%s", want, s)
-		}
-	}
-	d.hub.conf.Keys = nil
-
-	// 極窄至寬視窗不爆版
 	for _, w := range []int{40, 64, 68, 100, 181} {
 		d.resize(w, 30)
 		d.t = 9
 		for y, l := range d.draw() {
 			if aw := ansi.StringWidth(l); aw != w {
-				t.Fatalf("清單與檢視設定頁寬 %d 第 %d 列寬 %d", w, y, aw)
+				t.Fatalf("清單分頁寬 %d 第 %d 列寬 %d", w, y, aw)
 			}
 		}
 	}
+}
+
+// openSetting 打開設定頁，換到有 name 這項的分頁，回傳畫著它的那一條
+func openSetting(t *testing.T, d *desk, name string) strip {
+	t.Helper()
+	if d.mode != atSettings {
+		press(d, ",")
+	}
+	list, talk, _ := d.widths()
+	if talk == 0 {
+		list = -1
+	}
+	for range d.settings() {
+		screen(d)
+		if i := slices.IndexFunc(d.strips, func(s strip) bool {
+			return s.x > list && len(s.l) > 1 && (strings.TrimSpace(s.l[0].text) == name || s.l[0].key != "" && strings.TrimSpace(s.l[1].text) == name)
+		}); i >= 0 {
+			return d.strips[i]
+		}
+		press(d, "]")
+	}
+	t.Fatalf("設定頁找不到 %q", name)
+	return strip{}
+}
+
+// clickOption 點設定頁的一個選項；選項前後各空一格，不會點到說明裡同樣的字
+func clickOption(t *testing.T, d *desk, label string) {
+	t.Helper()
+	x, y := find(t, d, " "+label+" ", d.sky.rows)
+	click(d, x+1, y)
 }

@@ -187,13 +187,10 @@ func TestCore(t *testing.T) {
 	s.waitScreen("1/1", "舊專案")
 
 	s.sendText(",")
-	s.waitScreen("欄寬", "")
-	downs := make([]string, 14)
-	for i := range downs {
-		downs[i] = "Down"
-	}
-	s.sendKey(downs...)
-	s.sendKey("Enter")
+	s.waitScreen("換分頁", "")
+	s.sendText("]]")
+	s.waitScreen("作息圖只看選中那段", "")
+	s.sendKey("Down", "Down", "Enter")
 	s.waitScreen("「作息圖只看選中那段」要用哪個鍵？", "")
 	s.checkIdle("等按鍵")
 	s.sendText("x")
@@ -204,7 +201,7 @@ func TestCore(t *testing.T) {
 	})
 	_ = cfg
 	s.sendKey("Escape")
-	s.waitScreen("1/1", "設定 ─")
+	s.waitScreen("1/1", "清單   按鍵")
 
 	s.sendText("p")
 	s.waitScreen("依專案", "")
@@ -297,7 +294,7 @@ func TestMouse(t *testing.T) {
 	}
 	s.drag(a, 30, 80, 30)
 	s.waitPred("divider moved to 80", func(scr string) bool { return dividerCol(scr) == 80 })
-	waitJSON(t, viewPath, func(v map[string]any) bool { return v["listWidth"] == "80" })
+	waitJSON(t, viewPath, func(v map[string]any) bool { return v["listWidth"] == float64(80) })
 	// Wait past aise's 400ms doubleClick window so the drag press isn't paired with the first reset click.
 	time.Sleep(450 * time.Millisecond)
 	s.click(80, 30)
@@ -356,39 +353,42 @@ func TestMouse(t *testing.T) {
 	s.sendKey("Escape")
 	s.waitScreen("/80", "搜尋結果")
 	v := readJSONMap(t, viewPath)
-	if v["unnamed"] == "true" || v["auto"] == "true" {
+	if v["unnamed"] == true || v["auto"] == true {
 		t.Fatalf("搜尋中切範圍污染了 view.json: %v", v)
 	}
 
 	s.sendText(",")
-	s.waitAll([]string{"設定 ─", "底列提示", "命名   "}, nil)
-	fx, fy := s.findWord("底列提示", 0, 8)
-	s.click(fx+2, fy)
-	s.waitAll([]string{"預覽", "精簡", "顯示中"}, nil)
-	mx, my := s.findWord("精簡", 0, 8)
-	s.click(mx+1, my)
+	s.waitAll([]string{"換分頁", "底列提示", "自己排…"}, nil)
+	mx, my := s.findWord(" 精簡 ", 0, 8)
+	s.click(mx+2, my)
 	waitJSON(t, configPath, func(cfg map[string]any) bool {
 		hints, _ := cfg["hints"].([]any)
 		return len(hints) >= 2
 	})
-	s.sendKey("Down", "Down", "Left")
+	fx, fy := s.findWord("自己排…", 0, 8)
+	s.click(fx+2, fy)
+	s.waitAll([]string{"預覽", "顯示中"}, nil)
+	s.sendKey("Down", "Left")
 	waitJSON(t, configPath, func(cfg map[string]any) bool {
 		hints, _ := cfg["hints"].([]any)
 		return len(hints) >= 2 && hints[0] == "find" && hints[1] == "resume"
 	})
-	s.waitScreen("自訂（7 項）", "")
-	dx, dy := s.findWord("預設", 0, 8)
-	s.click(dx+1, dy)
+	s.sendKey("Escape")
+	s.waitAll([]string{"換分頁", "全部隱藏  ● 自訂"}, []string{"顯示中"})
+	dx, dy := s.findWord(" 預設 ", 0, 8)
+	s.click(dx+2, dy)
 	waitJSON(t, configPath, func(cfg map[string]any) bool {
 		_, exists := cfg["hints"]
 		return !exists
 	})
-	s.sendKey("Escape")
-	s.waitAll([]string{"設定 ─", "清單分組", "命名   "}, []string{"顯示中"})
 
-	px, py := s.findWord("依專案", 0, 8)
-	s.click(px+1, py)
-	waitJSON(t, viewPath, func(v map[string]any) bool { return v["byProject"] == "true" })
+	s.sendText("]")
+	s.waitAll([]string{"換分頁", "依專案"}, nil)
+	px, py := s.findWord(" 依專案", 0, 8)
+	s.click(px+2, py)
+	waitJSON(t, viewPath, func(v map[string]any) bool { return v["byProject"] == true })
+	s.sendText("]")
+	s.waitAll([]string{"換分頁", "查看並複製 ID"}, nil)
 	nx, ny := s.findWord("命名   ", 0, 8)
 	s.click(nx+2, ny)
 	s.waitScreen("要用哪個鍵？", "")
@@ -399,7 +399,7 @@ func TestMouse(t *testing.T) {
 	})
 
 	s.sendKey("Escape")
-	s.waitScreen("m 命名", "設定 ─")
+	s.waitScreen("m 命名", "清單   按鍵")
 	s.sendText("m")
 	s.waitScreen("命名這段對話", "")
 	s.sendKey("Escape")

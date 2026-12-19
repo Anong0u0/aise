@@ -306,18 +306,17 @@ func TestSettings(t *testing.T) {
 	d.resize(181, 60)
 	choose := func(name string) tea.Cmd {
 		t.Helper()
-		if d.mode != atSettings {
-			press(d, ",")
-		}
-		screen(d)
 		list, _, _ := d.widths()
-		i := slices.IndexFunc(d.strips, func(s strip) bool { return s.x > list && len(s.l) > 1 && strings.TrimSpace(s.l[0].text) == name })
-		return click(d, list+5, d.strips[i].y)
+		return click(d, list+5, openSetting(t, d, name).y)
 	}
 	saved := func() string { return strings.Join(strings.Fields(readFile(t, configPath(e.home))), "") }
 
 	// 按鍵：換掉、撞到就對調、按了真的有用、提示跟著變
 	choose("命名")
+	// 等按鍵的小視窗開著時，背後仍是設定頁的分頁列與焦點光
+	if s := screen(d); d.mode != binding || strings.Contains(s, "全部按鍵 ─") || !strings.Contains(s, "清單   按鍵") || !d.focusActive(d.light(9)) {
+		t.Errorf("等按鍵時背後不是設定頁：mode=%d\n%s", d.mode, s)
+	}
 	if press(d, "m"); d.mode != atSettings || d.hub.conf.Keys["name"] != "m" {
 		t.Fatalf("改按鍵：%v", d.hub.conf.Keys)
 	}
@@ -377,7 +376,7 @@ func TestSettings(t *testing.T) {
 		t.Errorf("頂欄時間換回來：%s", saved())
 	}
 	choose("語言")
-	if choose("Language"); !strings.Contains(screen(d), "修好登入 ") || strings.Contains(screen(d), "不在了") {
+	if choose("Language"); slices.ContainsFunc(openSetting(t, d, "修好登入").l, func(r run) bool { return strings.Contains(r.text, "gone") }) {
 		t.Error("換語言以後，忽略的對話認不出來")
 	}
 	if choose("修好登入"); len(e.hub.ignored) != 0 {
