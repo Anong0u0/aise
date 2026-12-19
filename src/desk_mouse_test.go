@@ -1,6 +1,9 @@
 package src
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +17,18 @@ func click(d *desk, x, y int) tea.Cmd {
 	at := tea.Mouse{X: x, Y: y, Button: tea.MouseLeft}
 	d.handle(tea.MouseClickMsg(at))
 	return d.handle(tea.MouseReleaseMsg(at))
+}
+
+// finish 跑完 cmd，結果交回 d
+func finish(d *desk, cmd tea.Cmd) {
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, c := range batch {
+			finish(d, c)
+		}
+		return
+	}
+	d.handle(msg)
 }
 
 // find 是畫面上某段字在第幾格、第幾列；從第 from 列往下找
@@ -468,5 +483,39 @@ func TestCopy(t *testing.T) {
 	got := d.pickedText()
 	if cmd := d.handle(tea.MouseReleaseMsg{X: sx + 12, Y: d.h - 1, Button: tea.MouseLeft}); cmd == nil || !strings.HasPrefix(got, "最後 一二") || strings.Contains(got, "你") || strings.Contains(got, "Enter") {
 		t.Fatalf("作息圖摘要選字複製失敗：cmd=%v got=%q", cmd, got)
+	}
+}
+
+// GNOME 那類終端機不收 OSC 52，要靠桌面的指令；沒裝就要說沒複製到
+func TestCopyOnDesktop(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("只有 Linux 這樣複製")
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("TMUX", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("DISPLAY", ":9")
+	copied := func(vte string) (string, string) {
+		t.Helper()
+		t.Setenv("VTE_VERSION", vte)
+		d := fakeDesk(t, 1, 1)
+		out := filepath.Join(t.TempDir(), "out")
+		t.Setenv("COPIED", out)
+		finish(d, d.copyText("中文", "已複製"))
+		got, _ := os.ReadFile(out)
+		return d.note, string(got)
+	}
+	if note, _ := copied("7600"); !strings.Contains(note, "複製失敗") || !strings.Contains(note, "xclip") {
+		t.Errorf("沒裝指令卻說 %q", note)
+	}
+	if note, _ := copied(""); note != "已複製" {
+		t.Errorf("收 OSC 52 的終端機說 %q", note)
+	}
+	must(t, os.WriteFile(filepath.Join(bin, "xclip"), []byte("#!/bin/sh\n/bin/cat > \"$COPIED\"\n"), 0o755))
+	for _, vte := range []string{"7600", ""} {
+		if note, got := copied(vte); note != "已複製" || got != "中文" {
+			t.Errorf("VTE_VERSION=%q：%q，複製到 %q", vte, note, got)
+		}
 	}
 }

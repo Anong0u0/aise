@@ -39,6 +39,9 @@ func newEnv(t *testing.T) *env {
 func TestMain(m *testing.M) {
 	switch os.Getenv("AISE_FAKE") {
 	case "":
+		if runtime.GOOS == "windows" {
+			os.Setenv("AISE_CLIPBOARD", "terminal")
+		}
 		os.Exit(m.Run())
 	case "acp":
 		playACP()

@@ -4,9 +4,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -99,6 +101,49 @@ func TestNearbyWindowsUNCRoot(t *testing.T) {
 	d := newDesk(e.hub)
 	if at, rest := d.nearby(`\\nonexistent-host\share`); at != e.home || rest != "" {
 		t.Fatalf("nearby UNC root = (%q, %q)", at, rest)
+	}
+}
+
+func TestWindowsClipboard(t *testing.T) {
+	if os.Getenv("AISE_TEST_WINDOWS_CLIPBOARD") != "1" {
+		t.Skip("AISE_TEST_WINDOWS_CLIPBOARD=1 overwrites the Windows clipboard and restores only plain text")
+	}
+	readClip := func() (string, bool) {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		getData := user32.NewProc("GetClipboardData")
+		globalSize := kernel32.NewProc("GlobalSize")
+		r, _, _ := openClipboard.Call(0)
+		if r == 0 {
+			return "", false
+		}
+		defer closeClipboard.Call()
+		h, _, _ := getData.Call(13)
+		if h == 0 {
+			return "", false
+		}
+		n, _, _ := globalSize.Call(h)
+		if n < 2 {
+			return "", false
+		}
+		ptr, _, _ := globalLock.Call(h)
+		if ptr == 0 {
+			return "", false
+		}
+		defer globalUnlock.Call(h)
+		buf := make([]uint16, n/2)
+		rtlMoveMemory.Call(uintptr(unsafe.Pointer(&buf[0])), ptr, uintptr(len(buf)*2))
+		return windows.UTF16ToString(buf), true
+	}
+	orig, hadOrig := readClip()
+	if hadOrig {
+		t.Cleanup(func() { _ = desktopCopy(orig) })
+	}
+	const want = "aise 測試 clipboard 123"
+	must(t, desktopCopy(want))
+	got, ok := readClip()
+	if !ok || got != want {
+		t.Fatalf("clipboard = (%q, %v), want %q", got, ok, want)
 	}
 }
 

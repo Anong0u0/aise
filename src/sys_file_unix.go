@@ -4,6 +4,7 @@ package src
 
 import (
 	"cmp"
+	"errors"
 	"os"
 	"os/exec"
 	"syscall"
@@ -35,3 +36,21 @@ func systemLang() string {
 func prepareCmd(*exec.Cmd) error { return nil }
 
 func shortWinPath(p string) string { return p }
+
+func desktopDeaf() bool { return os.Getenv("VTE_VERSION") != "" }
+
+func desktopCopy(text string) error {
+	for _, argv := range [][]string{{"wl-copy"}, {"xclip", "-selection", "clipboard"}, {"xsel", "--clipboard", "--input"}} {
+		display := "DISPLAY"
+		if argv[0] == "wl-copy" {
+			display = "WAYLAND_DISPLAY"
+		}
+		if os.Getenv(display) == "" {
+			continue
+		}
+		if _, err := exec.LookPath(argv[0]); err == nil {
+			return pipe(text, argv...)
+		}
+	}
+	return errors.New(tr("要先安裝 wl-clipboard 或 xclip", "install wl-clipboard or xclip first"))
+}

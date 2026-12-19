@@ -68,13 +68,13 @@ func TestCopyConfirmation(t *testing.T) {
 	if copyID == nil || d.note != "" {
 		t.Fatal("announced copy before the command ran")
 	}
-	d.handle(copyID())
+	finish(d, copyID)
 	if !strings.Contains(d.note, "ID  "+d.cur.s.ID) {
 		t.Fatal("missing copy confirmation", d.note)
 	}
 	copyID = press(d, "i")
 	press(d, "down")
-	d.handle(copyID())
+	finish(d, copyID)
 	if d.note != "" {
 		t.Fatal("old confirmation after moving to another session")
 	}

@@ -8,9 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf16"
+	"unsafe"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
@@ -192,5 +195,72 @@ func prepareCmd(cmd *exec.Cmd) error {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.CmdLine = b.String()
+	return nil
+}
+
+var (
+	user32           = windows.NewLazySystemDLL("user32.dll")
+	kernel32         = windows.NewLazySystemDLL("kernel32.dll")
+	openClipboard    = user32.NewProc("OpenClipboard")
+	closeClipboard   = user32.NewProc("CloseClipboard")
+	emptyClipboard   = user32.NewProc("EmptyClipboard")
+	setClipboardData = user32.NewProc("SetClipboardData")
+	globalAlloc      = kernel32.NewProc("GlobalAlloc")
+	globalFree       = kernel32.NewProc("GlobalFree")
+	globalLock       = kernel32.NewProc("GlobalLock")
+	globalUnlock     = kernel32.NewProc("GlobalUnlock")
+	rtlMoveMemory    = kernel32.NewProc("RtlMoveMemory")
+)
+
+func desktopDeaf() bool {
+	return os.Getenv("WT_SESSION") == "" && os.Getenv("SSH_CONNECTION") == "" && os.Getenv("SSH_TTY") == ""
+}
+
+func desktopCopy(text string) error {
+	const (
+		cfUnicodeText = 13
+		gmemMoveable  = 0x0002
+	)
+	u16 := utf16.Encode([]rune(strings.ReplaceAll(text, "\x00", "")))
+	u16 = append(u16, 0)
+	size := uintptr(len(u16) * 2)
+	hMem, _, err := globalAlloc.Call(gmemMoveable, size)
+	if hMem == 0 {
+		return err
+	}
+	ptr, _, err := globalLock.Call(hMem)
+	if ptr == 0 {
+		globalFree.Call(hMem)
+		return err
+	}
+	rtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&u16[0])), size)
+	globalUnlock.Call(hMem)
+
+	// OpenClipboard 與 CloseClipboard 必須在同一個 OS 執行緒上配對呼叫，否則剪貼簿會被鎖死。
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	var opened uintptr
+	for i := range 5 {
+		opened, _, err = openClipboard.Call(0)
+		if opened != 0 {
+			break
+		}
+		if i < 4 {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if opened == 0 {
+		globalFree.Call(hMem)
+		return err
+	}
+	defer closeClipboard.Call()
+	if r, _, err := emptyClipboard.Call(); r == 0 {
+		globalFree.Call(hMem)
+		return err
+	}
+	if r, _, err := setClipboardData.Call(cfUnicodeText, hMem); r == 0 {
+		globalFree.Call(hMem)
+		return err
+	}
 	return nil
 }

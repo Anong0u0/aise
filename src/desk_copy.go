@@ -151,7 +151,6 @@ func (d *desk) pickedText() string {
 	return strings.TrimRight(strings.TrimLeft(out, "\n"), " \n") // 開頭的縮排要留，可能是程式碼
 }
 
-// copyPicked 複製選起來的字。多半的終端機收得到 OSC 52；macOS 內建的不收，tmux 預設不讓裡面的程式設，另外走它們自己的
 func (d *desk) copyPicked() tea.Cmd {
 	text := d.pickedText()
 	if text == "" {
@@ -166,27 +165,46 @@ type copiedMsg struct {
 	err  error
 }
 
+// copyText 用 OSC 52 交給終端機。macOS 內建的終端機不收，tmux 預設不讓裡面的程式設，另外走它們自己的；
+// Linux 再用桌面的指令補一次：GNOME 那類終端機（有 VTE_VERSION）不收，xterm 預設也不收
 func (d *desk) copyText(text, note string) tea.Cmd {
-	var argv []string
+	d.copying = nil
+	// run 在背景複製；counts 是由它決定要說複製了還是失敗
+	run := func(counts bool, copy func() error) tea.Cmd {
+		done := &copiedMsg{note: note}
+		if counts {
+			d.copying = done
+		}
+		return func() tea.Msg {
+			done.err = copy()
+			return done
+		}
+	}
+	terminalOnly := runtime.GOOS == "windows" && os.Getenv("AISE_CLIPBOARD") == "terminal"
+	deaf := !terminalOnly && desktopDeaf()
+	var send tea.Cmd
 	switch {
 	case runtime.GOOS == "darwin":
-		argv = []string{"pbcopy"}
+		return run(true, func() error { return pipe(text, "pbcopy") })
 	case os.Getenv("TMUX") != "":
-		argv = []string{"tmux", "load-buffer", "-w", "-"}
+		send = run(!deaf, func() error { return pipe(text, "tmux", "load-buffer", "-w", "-") })
+	case d.screen == nil:
+		send = tea.SetClipboard(text)
 	default:
-		d.note = note
-		if d.screen == nil {
-			return tea.SetClipboard(text)
-		}
 		d.screen.copyText(text)
-		return nil
 	}
-	done := &copiedMsg{note: note}
-	d.copying = done
-	return func() tea.Msg {
-		cmd := exec.Command(argv[0], argv[1:]...)
-		cmd.Stdin, cmd.Env = strings.NewReader(text), append(os.Environ(), "LC_CTYPE=UTF-8") // pbcopy 照這個認編碼
-		done.err = cmd.Run()
-		return done
+	var desktop tea.Cmd
+	if !terminalOnly {
+		desktop = run(deaf, func() error { return desktopCopy(text) })
 	}
+	if d.copying == nil {
+		d.note = note
+	}
+	return tea.Batch(send, desktop)
+}
+
+func pipe(text string, argv ...string) error {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdin, cmd.Env = strings.NewReader(text), append(os.Environ(), "LC_CTYPE=UTF-8") // pbcopy 照這個認編碼
+	return cmd.Run()
 }

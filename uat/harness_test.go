@@ -188,6 +188,7 @@ func cleanEnv(home string, extraPath []string, extra ...string) []string {
 	}
 	if runtime.GOOS == "windows" {
 		env = append(env,
+			"AISE_CLIPBOARD=terminal", // The emulator captures OSC 52. Leave the Windows clipboard alone.
 			"APPDATA="+filepath.Join(home, "AppData", "Roaming"),
 			"LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"),
 		)
