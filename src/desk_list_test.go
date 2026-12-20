@@ -109,6 +109,104 @@ func TestFold(t *testing.T) {
 	}
 }
 
+func TestFoldGroups(t *testing.T) {
+	d := fakeDesk(t, 400, 5)
+	d.resize(120, 24)
+	for _, mode := range []string{"時間", "專案"} {
+		if mode == "專案" {
+			press(d, "p")
+		}
+		press(d, "end")
+		cur, last := d.cur, d.groups[len(d.groups)-1]
+		check := func(key string, others, selected bool) {
+			t.Helper()
+			press(d, key)
+			for _, g := range d.groups {
+				want := others
+				if g == last {
+					want = selected
+				}
+				if g.folded != want {
+					t.Fatalf("依%s按 %s 後，%s 收起 = %v", mode, key, g.name, g.folded)
+				}
+			}
+			if d.cur != cur {
+				t.Fatalf("依%s按 %s 後換了對話", mode, key)
+			}
+			if selected {
+				find(t, d, "▸ "+last.name, d.listTop())
+			} else if rowOf(d, cur) < 0 {
+				t.Fatalf("依%s按 %s 後，看不到選中的對話", mode, key)
+			}
+		}
+		screen(d)
+		d.pin()
+		check("-", true, true)
+		check("right", true, false)
+		check("*", false, true)
+		check("+", false, false)
+		check("left", false, true)
+		check("*", true, false)
+	}
+	d.recall()
+	for range 2 {
+		press(d, "p")
+		for i, g := range d.groups {
+			if g.folded != (i < len(d.groups)-1) {
+				t.Fatalf("重開後 %s 收起 = %v", g.name, g.folded)
+			}
+		}
+	}
+}
+
+func TestFoldGroupKeys(t *testing.T) {
+	d := fakeDesk(t, 40, 5)
+	d.resize(181, 53)
+	press(d, "/", "name", "enter", "-")
+	if len(d.folds) != 0 || d.foldedHere() != nil {
+		t.Fatal("搜尋結果被收起")
+	}
+	press(d, "esc", "tab", "*")
+	if !d.chartShown() || len(d.folds) != 0 {
+		t.Fatal("在作息圖改到了清單")
+	}
+	press(d, "tab", "?")
+	clickOn(t, d, "收起所有群組", d.sky.rows)
+	if d.mode != atList || len(d.folds) != len(d.groups) {
+		t.Fatal("點說明頁沒有收起所有群組")
+	}
+	press(d, "?")
+	clickOn(t, d, "展開所有群組", d.sky.rows)
+	if len(d.folds) != 0 {
+		t.Fatal("點說明頁沒有展開所有群組")
+	}
+}
+
+func TestFoldGroupBinding(t *testing.T) {
+	e := newEnv(t)
+	e.claude("a", "cli")
+	must(t, e.hub.SetName("claude:a", "甲"))
+	e.hub.conf.Keys = keymap{"help": "*"}
+	d := newDesk(e.hub)
+	d.resize(181, 60)
+	if press(d, "*"); d.mode != atHelp || d.label("*") != "?" {
+		t.Fatal("新按鍵沒有和原本自訂的按鍵對調")
+	}
+	clickOn(t, d, "反轉每組的開合狀態", d.sky.rows)
+	if d.foldedHere() == nil {
+		t.Fatal("點說明頁沒有反轉")
+	}
+	openSetting(t, d, "反轉每組的開合狀態")
+	clickOn(t, d, "反轉每組的開合狀態", d.sky.rows)
+	press(d, "x", "esc", "?")
+	if d.foldedHere() == nil || d.label("*") != "x" {
+		t.Fatalf("自訂反轉鍵後，舊鍵仍有效或顯示錯誤：%v %v %v", d.mode, d.hub.conf.Keys, d.folds)
+	}
+	if press(d, "x"); d.foldedHere() != nil {
+		t.Fatal("自訂的反轉鍵無效")
+	}
+}
+
 // 依專案有窗口與折疊組時，左欄滾輪順過折疊組且不破壞清單窗口
 func TestWheelWindowedFolded(t *testing.T) {
 	d := fakeDesk(t, 400, 3)

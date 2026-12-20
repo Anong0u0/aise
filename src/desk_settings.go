@@ -26,6 +26,9 @@ var actions = []action{
 	{"reload", "r", "重讀", "Reload"},
 	{"previous", "[", "上一組", "Previous group"},
 	{"next", "]", "下一組", "Next group"},
+	{"foldAll", "-", "收起所有群組", "Fold all groups"},
+	{"unfoldAll", "+", "展開所有群組", "Unfold all groups"},
+	{"invertFolds", "*", "反轉每組的開合狀態", "Toggle each group"},
 	{"name", "n", "命名", "Name"},
 	{"copyID", "i", "查看並複製 ID", "Show and copy session ID"},
 	{"unname", "d", "拿掉名字", "Remove the name"},
@@ -39,6 +42,17 @@ var actions = []action{
 type keymap map[string]string
 
 func (k keymap) of(a action) string { return cmp.Or(k[a.name], a.key) }
+
+// 新增的預設鍵可能已經有人用，載入時也照設定頁的規則對調。
+func (k keymap) resolve() keymap {
+	var keys keymap
+	for _, a := range actions {
+		if key := k[a.name]; key != "" {
+			keys, _ = keys.set(a, key)
+		}
+	}
+	return keys
+}
 
 // means 是按下 pressed 等於按哪個預設的鍵。預設的鍵換掉之後，原本那個就沒作用
 func (k keymap) means(pressed string) string {

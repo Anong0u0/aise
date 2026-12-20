@@ -197,6 +197,7 @@ func newDesk(hub *Hub) *desk {
 
 func (d *desk) loadInitial() {
 	sow()
+	d.hub.conf.Keys = d.hub.conf.Keys.resolve()
 	d.hub.askRule = compileAskRules(d.hub.conf.Ask)
 	d.talks, d.dir, d.turnedAt, d.atNow = newTalks(d.hub.dirs), 1, -9, true
 	d.trail, d.asking, d.touched = map[*convo]float64{}, map[string]bool{}, time.Now()
@@ -825,21 +826,41 @@ func (d *desk) foldKey(name string) string {
 	return "time " + name
 }
 
+func (d *desk) toggleFold(g *group) {
+	key := d.foldKey(g.name)
+	if g.folded = !g.folded; g.folded {
+		d.folds[key] = true
+	} else {
+		delete(d.folds, key)
+	}
+}
+
 func (d *desk) fold(name string) {
 	i := slices.IndexFunc(d.groups, func(g *group) bool { return g.name == name })
 	if i < 0 {
 		return
 	}
 	g := d.groups[i]
+	d.toggleFold(g)
 	d.layout = nil
-	if g.folded = !g.folded; g.folded {
-		d.folds[d.foldKey(name)] = true
-	} else {
-		delete(d.folds, d.foldKey(name))
-	}
 	d.list.top = min(d.list.top, slices.IndexFunc(d.entries(), func(e entry) bool { return e.group == g })) // 從釘著的組名收起來，也看得到它
 	d.dirty = true
 	d.remember()
+}
+
+func (d *desk) foldGroups(key string) {
+	changed := false
+	for _, g := range d.groups {
+		if key == "-" && g.folded || key == "+" && !g.folded {
+			continue
+		}
+		d.toggleFold(g)
+		changed = true
+	}
+	if changed {
+		d.list, d.layout, d.dirty = listView{}, nil, true
+		d.remember()
+	}
 }
 
 // foldedHere 是選中那段所在、又收起來的那一組：選中的就是那個組名

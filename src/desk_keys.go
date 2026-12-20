@@ -425,6 +425,10 @@ func (d *desk) command(key string) tea.Cmd {
 			d.remember()
 			d.regroup()
 		}
+	case "-", "+", "*":
+		if !d.searching() && !d.chartShown() {
+			d.foldGroups(key)
+		}
 	case "r":
 		d.note = tr("已重讀", "Reloaded")
 		return d.refresh(true)
