@@ -81,6 +81,13 @@ type selection struct {
 	ids   []string
 	rules *askRules
 	procs *processList
+	paths *projectPaths
+}
+
+// 只保留差集查詢需要的範圍，避免資料列連帶留住上一輪的目錄和程序快取。
+func (s *sessionDB) cacheRows(rows []Session, sel selection) {
+	s.rows, s.loaded = rows, true
+	s.selection = selection{scope: sel.scope, ids: sel.ids}
 }
 
 func (s *sessionDB) covers(want selection) bool {

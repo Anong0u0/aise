@@ -403,7 +403,7 @@ func (d *desk) paintList(f *frame) {
 		}
 		row := base + y
 		if e.group != nil && !d.searching() {
-			s := spot{x0: 0, y0: row, x1: f.list, y1: row + 1, key: toFold + e.group.name}
+			s := spot{x0: 0, y0: row, x1: f.list, y1: row + 1, key: toFold + e.group.key}
 			if d.spot(s); d.lit(s) {
 				bg = mix(bg, f.accent, .11)
 			}

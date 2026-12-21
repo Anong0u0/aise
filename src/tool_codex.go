@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -119,8 +118,11 @@ func (t *codexTool) sessions(sel selection, refresh bool) ([]Session, error) {
 			failed = fmt.Errorf("%s: %w", shortPath(st.path), err)
 		}
 		if len(st.homes) == 1 {
-			// 單一帳號不需篩掉其他資料庫的副本，Hub 合併前直接使用這批。
+			// 匯出不快取，只有一般清單需要複製，避免執行狀態寫回資料列。
 			out = rows
+			if sel.scope != exportSessions {
+				out = slices.Clone(rows)
+			}
 			home := st.homes[0]
 			for i := range out {
 				out[i].DataDir, out[i].Env, out[i].Running = home.dir, home.env, false
@@ -147,7 +149,7 @@ func (t *codexTool) sessions(sel selection, refresh bool) ([]Session, error) {
 		if procs == nil {
 			procs = func() []codexProc { return codexProcs(sel.procs) }
 		}
-		markCodexRunning(out, procs(), partial...)
+		markCodexRunning(sel.paths, out, procs(), partial...)
 	}
 	return out, failed
 }
@@ -268,7 +270,7 @@ func (t *codexStore) rows(sel selection) ([]Session, error) {
 		failed = err
 	}
 	if sel.scope != exportSessions && failed == nil {
-		db.rows, db.selection, db.loaded = out, sel, true
+		db.cacheRows(out, sel)
 	}
 	return out, failed
 }
@@ -307,17 +309,19 @@ func resumedID(args []string, exists func(string) bool) string {
 // markCodexRunning 依開著的 codex 程序標出執行中的 thread。
 // thread-writer-locks 不能用：codex 結束後 app-server daemon 仍會持有 thread 的鎖。
 // 參數有 resume <id> 就是那個 thread；否則(新 session、resume 選單)取同目錄、程序啟動後最近更新的 thread。
-func markCodexRunning(ss []Session, procs []codexProc, partial ...*codexStore) {
+func markCodexRunning(paths *projectPaths, ss []Session, procs []codexProc, partial ...*codexStore) {
 	if len(procs) == 0 {
 		return
 	}
+	paths.prepare(ss)
 	ids := make(map[string]bool, len(ss))
 	latest := map[string]*Session{}
-	for i, s := range ss {
+	for i := range ss {
+		s := &ss[i]
 		ids[s.ID] = true
-		k := pathKey(s.Cwd)
-		if prev := latest[k]; prev == nil || s.Updated.After(prev.Updated) {
-			latest[k] = &ss[i]
+		key := paths.resolve(s.Cwd).key
+		if prev := latest[key]; prev == nil || s.Updated.After(prev.Updated) {
+			latest[key] = s
 		}
 	}
 	// 只列已命名或手動對話時，真正執行中的那段可能在其他帳號且沒列出來。
@@ -335,37 +339,63 @@ func markCodexRunning(ss []Session, procs []codexProc, partial ...*codexStore) {
 		return false
 	}
 	active := map[string]bool{}
+	starts := map[string]time.Time{}
 	for _, p := range procs {
 		if id := resumedID(p.args, exists); id != "" {
 			active[id] = true
 			continue
 		}
-		best := latest[pathKey(p.cwd)]
+		key := paths.resolve(plainDir(p.cwd)).key
+		if prev, ok := starts[key]; !ok || p.start.Before(prev) {
+			starts[key] = p.start
+		}
+	}
+	for key, start := range starts {
+		best := latest[key]
 		if best == nil {
 			continue
 		}
 		id, at := best.ID, best.Updated
-		cwdQuery := `SELECT id,updated_at,coalesce(updated_at_ms,0) FROM threads WHERE archived=0 AND cwd IN (?,?)
-       ORDER BY CASE WHEN updated_at_ms>0 THEN updated_at_ms ELSE updated_at*1000 END DESC LIMIT 1`
-		if runtime.GOOS == "windows" {
-			cwdQuery = `SELECT id,updated_at,coalesce(updated_at_ms,0) FROM threads WHERE archived=0 AND cwd COLLATE NOCASE IN (?,?)
-       ORDER BY CASE WHEN updated_at_ms>0 THEN updated_at_ms ELSE updated_at*1000 END DESC LIMIT 1`
-		}
 		for _, st := range partial {
-			var candidate string
-			var sec, ms int64
-			err := st.db.conn.QueryRowContext(ctx, cwdQuery, p.cwd, `\\?\`+p.cwd).Scan(&candidate, &sec, &ms)
-			if updated := codexTime(sec, ms); err == nil && updated.After(at) {
-				id, at = candidate, updated
+			for _, cwd := range st.matchingFolders(paths, key) {
+				var candidate string
+				var sec, ms int64
+				err := st.db.conn.QueryRowContext(ctx, `SELECT id,updated_at,coalesce(updated_at_ms,0) FROM threads WHERE archived=0 AND cwd=?
+       ORDER BY CASE WHEN updated_at_ms>0 THEN updated_at_ms ELSE updated_at*1000 END DESC LIMIT 1`, cwd).Scan(&candidate, &sec, &ms)
+				if updated := codexTime(sec, ms); err == nil && updated.After(at) {
+					id, at = candidate, updated
+				}
 			}
 		}
-		if !at.Before(p.start) {
+		if !at.Before(start) {
 			active[id] = true
 		}
 	}
 	for i := range ss {
 		ss[i].Running = active[ss[i].ID]
 	}
+}
+
+// DISTINCT 只掃 (archived,cwd) 索引。核對完整路徑後再用原值查最新一筆，
+// 免得 NOCASE 漏掉非 ASCII 名稱，或讓大小寫不同的另一個目錄搶走標記。
+func (st *codexStore) matchingFolders(paths *projectPaths, key string) []string {
+	rows, err := st.db.conn.QueryContext(context.Background(), "SELECT DISTINCT cwd FROM threads WHERE archived=0")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var folders []string
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) != nil {
+			continue
+		}
+		dir := plainDir(raw)
+		if (strings.Contains(dir, "~") || strings.EqualFold(projectName(dir), key)) && paths.resolve(dir).key == key {
+			folders = append(folders, raw)
+		}
+	}
+	return folders
 }
 
 func (t *codexTool) spoken(l []byte) (text string, at time.Time, final bool) {

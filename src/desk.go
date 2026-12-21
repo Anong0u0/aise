@@ -3,7 +3,6 @@ package src
 import (
 	"cmp"
 	"encoding/json"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -45,6 +44,7 @@ func (c *convo) tier() int {
 }
 
 type group struct {
+	key    string
 	name   string
 	convos []*convo
 	folded bool
@@ -119,7 +119,8 @@ type desk struct {
 	layout           []entry
 	layoutKey        listLayout
 	visible          []listedRow
-	folds            map[string]bool // 收起來的組，看 foldKey
+	folds            map[string]bool // false 表示已展開，不再繼承舊版同名專案的折疊狀態
+	legacyFolds      map[string]bool
 	cur, was         *convo
 	pending          []*convo // nil 表示回覆都收齊了，空切片則在等最後一批
 	running, waiting int
@@ -215,14 +216,29 @@ type viewState struct {
 	Alone     bool     `json:"alone"`
 	Tool      string   `json:"tool"`
 	Folded    []string `json:"folded"`
+	Expanded  []string `json:"expanded,omitempty"`
 	ListWidth int      `json:"listWidth"`
 	PastWidth int      `json:"pastWidth"`
 }
 
 func (d *desk) remember() {
+	folded := make([]string, 0, len(d.folds)+len(d.legacyFolds))
+	var expanded []string
+	for name := range d.legacyFolds {
+		folded = append(folded, "project "+name)
+	}
+	for key, closed := range d.folds {
+		if closed {
+			folded = append(folded, key)
+		} else {
+			expanded = append(expanded, key)
+		}
+	}
+	slices.Sort(folded)
+	slices.Sort(expanded)
 	b, _ := json.MarshalIndent(viewState{
 		Chart: d.inChart, ByProject: d.byProj, Unnamed: d.unnamed, Auto: d.auto, Alone: d.alone, Tool: d.only,
-		Folded: slices.Sorted(maps.Keys(d.folds)), ListWidth: d.wide[onList], PastWidth: d.wide[onPast],
+		Folded: folded, Expanded: expanded, ListWidth: d.wide[onList], PastWidth: d.wide[onPast],
 	}, "", " ")
 	writeCache(d.hub.viewPath(), b)
 }
@@ -234,8 +250,16 @@ func (d *desk) recall() {
 	}
 	d.inChart, d.byProj, d.unnamed, d.auto, d.alone, d.only = v.Chart, v.ByProject, v.Unnamed, v.Auto, v.Alone, v.Tool
 	d.folds = map[string]bool{}
+	d.legacyFolds = map[string]bool{}
 	for _, key := range v.Folded {
-		d.folds[key] = true
+		if name, old := strings.CutPrefix(key, "project "); old {
+			d.legacyFolds[name] = true
+		} else {
+			d.folds[key] = true
+		}
+	}
+	for _, key := range v.Expanded {
+		d.folds[key] = false
 	}
 	d.wide[onList], d.wide[onPast] = v.ListWidth, v.PastWidth
 }
@@ -368,6 +392,7 @@ func (d *desk) gather(keep string) {
 	d.generation++
 	d.ranked, d.layout = nil, nil
 	d.listed = d.scope()
+	d.inheritFolds()
 	d.talks.prepare(d.hub.Sessions)
 	old, at := make(map[string]*convo, len(d.convos)), 0
 	for _, c := range d.convos {
@@ -794,21 +819,30 @@ func (d *desk) regroup() {
 		}
 		return
 	}
-	at := map[string]int{}
-	var name string
+	at := map[string]*group{}
+	var name, id string
 	lastDay := 0
 	for _, c := range d.found {
 		if d.byProj {
-			name = c.proj
+			name, id = c.proj, cmp.Or(c.s.cwdKey, c.s.Cwd)
 		} else if day := dayOf(c.when); day != lastDay || name == "" {
 			name, lastDay = d.bucket(day), day
+			id = name
 		}
-		i, ok := at[name]
-		if !ok {
-			i = len(d.groups)
-			at[name], d.groups = i, append(d.groups, &group{name: name, folded: d.folds[d.foldKey(name)]})
+		g := at[id]
+		if g == nil {
+			key := "time " + name
+			if d.byProj {
+				key = "path " + id
+			}
+			g = &group{key: key, name: name, folded: d.folds[key]}
+			at[id] = g
+			d.groups = append(d.groups, g)
 		}
-		d.groups[i].convos = append(d.groups[i].convos, c)
+		g.convos = append(g.convos, c)
+	}
+	if d.byProj {
+		projectLabels(d.groups)
 	}
 	d.ordered = make([]*convo, 0, len(d.found))
 	for _, g := range d.groups {
@@ -818,25 +852,17 @@ func (d *desk) regroup() {
 
 func (d *desk) order() []*convo { return d.ordered }
 
-// foldKey 分開記兩種排法：同名的專案和日期不會一起收
-func (d *desk) foldKey(name string) string {
-	if d.byProj {
-		return "project " + name
-	}
-	return "time " + name
-}
-
 func (d *desk) toggleFold(g *group) {
-	key := d.foldKey(g.name)
-	if g.folded = !g.folded; g.folded {
-		d.folds[key] = true
+	g.folded = !g.folded
+	if g.folded || d.byProj && len(d.legacyFolds) > 0 {
+		d.folds[g.key] = g.folded
 	} else {
-		delete(d.folds, key)
+		delete(d.folds, g.key)
 	}
 }
 
-func (d *desk) fold(name string) {
-	i := slices.IndexFunc(d.groups, func(g *group) bool { return g.name == name })
+func (d *desk) fold(key string) {
+	i := slices.IndexFunc(d.groups, func(g *group) bool { return g.key == key })
 	if i < 0 {
 		return
 	}

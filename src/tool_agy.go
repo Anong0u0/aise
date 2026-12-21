@@ -205,7 +205,7 @@ func (t *agyTool) rowsLocked(sel selection) ([]Session, error) {
 		failed = err
 	}
 	if sel.scope != exportSessions && failed == nil {
-		db.rows, db.selection, db.loaded = out, sel, true
+		db.cacheRows(out, sel)
 	}
 	return out, failed
 }

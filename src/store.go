@@ -19,6 +19,8 @@ type Session struct {
 	Tool    string
 	ID      string
 	Cwd     string
+	rawCwd  string
+	cwdKey  string
 	Title   string // 工具自己取的標題(AI 標題或第一句)
 	Name    string // 工具的 /rename 名稱
 	First   string // 第一句 user 訊息
@@ -52,6 +54,7 @@ type Hub struct {
 	hidden   []Session         // 讀到但忽略的，設定裡可以還原
 	Sessions []Session
 	scope    loadScope
+	paths    *projectPaths
 	err      error       // 自己存的檔案有讀不懂的
 	unread   []toolError // 上次讀的時候，有對話讀不到的工具
 }
@@ -273,6 +276,9 @@ func (h *Hub) Load() []Session {
 }
 
 func (h *Hub) load(scope loadScope, refresh bool) {
+	if refresh || h.paths == nil {
+		h.paths = newProjectPaths()
+	}
 	if refresh {
 		h.readSaved()
 	}
@@ -281,7 +287,8 @@ func (h *Hub) load(scope loadScope, refresh bool) {
 	var wg sync.WaitGroup
 	for i, t := range h.tools {
 		wg.Go(func() {
-			lists[i], errs[i] = t.sessions(selection{scope: scope, ids: namedIDs(h.names, t.name()), rules: h.askRule, procs: procs}, refresh)
+			lists[i], errs[i] = t.sessions(selection{scope: scope, ids: namedIDs(h.names, t.name()), rules: h.askRule, procs: procs, paths: h.paths}, refresh)
+			h.paths.prepare(lists[i])
 		})
 	}
 	wg.Wait()
@@ -292,7 +299,14 @@ func (h *Hub) load(scope loadScope, refresh bool) {
 		}
 	}
 	h.hidden = nil
-	out := slices.DeleteFunc(merge(slices.Concat(lists...)), func(s Session) bool {
+	// 只改合併後的副本，工具快取保留原始路徑。
+	all := merge(slices.Concat(lists...))
+	for i := range all {
+		s := &all[i]
+		p := h.paths.resolve(s.Cwd)
+		s.rawCwd, s.Cwd, s.cwdKey = s.Cwd, p.dir, p.key
+	}
+	out := slices.DeleteFunc(all, func(s Session) bool {
 		_, ignored := h.ignored[s.Key()]
 		if ignored {
 			h.hidden = append(h.hidden, s)

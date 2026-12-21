@@ -45,6 +45,10 @@ func TestMain(m *testing.M) {
 		os.Exit(m.Run())
 	case "acp":
 		playACP()
+	case "cwd":
+		self, _ := os.Executable()
+		cwd, _ := os.Getwd()
+		os.WriteFile(self+".log", []byte(cwd+"\n"+strings.Join(os.Args[1:], " ")), 0644)
 	case "log":
 		self, _ := os.Executable()
 		os.WriteFile(self+".log", []byte(strings.Join(os.Args[1:], " ")), 0o644)
@@ -274,7 +278,7 @@ func TestCodexParseAndLock(t *testing.T) {
 	// 新 session 送出第一句後：同目錄、啟動後更新的 thread 算執行中
 	ss := []Session{{ID: "old", Cwd: "/p", Updated: time.Unix(50, 0)}, {ID: "new", Cwd: "/p", Updated: time.Unix(150, 0)},
 		{ID: "other", Cwd: "/q", Updated: time.Unix(200, 0)}}
-	markCodexRunning(ss, []codexProc{{args: []string{"codex"}, cwd: "/p", start: time.Unix(100, 0)}})
+	markCodexRunning(newProjectPaths(), ss, []codexProc{{args: []string{"codex"}, cwd: "/p", start: time.Unix(100, 0)}})
 	if ss[0].Running || !ss[1].Running || ss[2].Running {
 		t.Fatalf("by cwd: %+v", ss)
 	}

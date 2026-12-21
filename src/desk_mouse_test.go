@@ -115,7 +115,7 @@ func TestMouseList(t *testing.T) {
 
 	// 依專案有窗口與折疊組時：滾輪跟鍵盤一樣順過窗口並在折疊組只停一次
 	press(d, "p")
-	d.fold(d.groups[0].name)
+	d.fold(d.groups[0].key)
 	steps := d.steps()
 	d.settle(steps[0])
 	if roll(d, 5, 20, 1); d.cur != steps[1] {

@@ -147,6 +147,27 @@ func TestWindowsClipboard(t *testing.T) {
 	}
 }
 
+// 8.3 短檔名和完整檔名是同一個資料夾
+func TestWindowsShortNames(t *testing.T) {
+	e := newEnv(t)
+	long := filepath.Join(e.home, "long folder")
+	must(t, os.Mkdir(long, 0o755))
+	short := shortWinPath(long)
+	if short == long {
+		t.Skip("8.3 names disabled")
+	}
+	e.codexFolders(long, short)
+	must(t, e.hub.SetName("codex:a", "甲"))
+	e.hub.tool("codex").(*codexTool).procs = func() []codexProc { return []codexProc{{cwd: long}} }
+	e.hub.load(namedSessions, true)
+	if byID(e.hub.Sessions)["a"].Running {
+		t.Fatal("較新的 b 在同一個資料夾")
+	}
+	if by := byID(e.hub.Load()); by["b"].Cwd != long || by["b"].cwdKey != by["a"].cwdKey || !by["b"].Running {
+		t.Fatalf("%+v", by)
+	}
+}
+
 // Windows 環境變數與 Codex cwd 大小寫無關
 func TestWindowsCaseInsensitiveEnvAndRunning(t *testing.T) {
 	t.Setenv("codex_home", `C:\old`)
@@ -159,10 +180,10 @@ func TestWindowsCaseInsensitiveEnvAndRunning(t *testing.T) {
 	e := newEnv(t)
 	execDB(t, filepath.Join(e.home, ".codex/state_5.sqlite"),
 		"create table threads (id text primary key,cwd,title,name,first_user_message,source,archived,updated_at,updated_at_ms,rollout_path)",
-		`insert into threads values ('a','C:\Work\Proj','a',null,'','cli',0,10,0,''),('b','C:\Work\Proj','b',null,'','cli',0,20,0,'')`)
+		`insert into threads values ('a','C:\Aise-Gone\Proj','a',null,'','cli',0,10,0,''),('b','C:\Aise-Gone\Proj','b',null,'','cli',0,20,0,'')`)
 	must(t, e.hub.SetName("codex:a", "甲"))
 	e.hub.tool("codex").(*codexTool).procs = func() []codexProc {
-		return []codexProc{{cwd: `c:\work\proj`, start: time.Unix(0, 0)}}
+		return []codexProc{{cwd: `c:\aise-gone\proj`, start: time.Unix(0, 0)}}
 	}
 	e.hub.load(namedSessions, true)
 	if byID(e.hub.Sessions)["a"].Running {

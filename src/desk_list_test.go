@@ -3,6 +3,7 @@ package src
 import (
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -89,7 +90,7 @@ func TestFold(t *testing.T) {
 	}
 	again := &desk{hub: d.hub}
 	again.recall()
-	if !again.folds["project "+next.name] || len(again.folds) != 1 {
+	if !again.folds[next.key] || len(again.folds) != 1 {
 		t.Errorf("記成 %v", again.folds)
 	}
 	if press(d, "p"); slices.ContainsFunc(d.groups, func(g *group) bool { return g.folded }) {
@@ -213,7 +214,7 @@ func TestWheelWindowedFolded(t *testing.T) {
 	d.resize(181, 53)
 	press(d, "p")
 	for _, g := range d.groups[1:] {
-		d.fold(g.name)
+		d.fold(g.key)
 	}
 	if !slices.ContainsFunc(d.entries(), isWindowed) {
 		t.Fatal("測試前提：大專案應收成窗口")
@@ -323,5 +324,77 @@ func TestWarmSkyOpening(t *testing.T) {
 	click(d, 40, 2)
 	if d.mode != atSettings || !d.showingNow() {
 		t.Fatalf("設定頁點頂欄不該退出設定頁且應切回現在：mode=%d showingNow=%v", d.mode, d.showingNow())
+	}
+}
+
+func TestFoldProjectPaths(t *testing.T) {
+	e := newEnv(t)
+	first := filepath.Join(e.home, "AES", "backend")
+	second := filepath.Join(e.home, "donate", "backend")
+	e.codexFolders(first)
+	must(t, e.hub.SetName("codex:a", "甲"))
+	e.cwd = second
+	e.claude("b", "cli")
+	e.cwd = filepath.Join(e.home, "batch", "backend")
+	e.claude("c", "sdk-cli")
+	must(t, writeCache(e.hub.viewPath(), []byte(`{"byProject":true,"folded":["project backend","project other"]}`)))
+	d := newDesk(e.hub)
+	if len(d.groups) != 1 || !d.groups[0].folded || d.groups[0].name != "backend" {
+		t.Fatal("沒有繼承舊設定")
+	}
+	press(d, "right")
+	d = newDesk(e.hub)
+	d.resize(181, 53)
+	check := func(n int, states map[string]bool) {
+		t.Helper()
+		if len(d.groups) != n {
+			t.Fatalf("groups=%d want=%d", len(d.groups), n)
+		}
+		for _, g := range d.groups {
+			if folded, ok := states[g.name]; !ok || g.folded != folded {
+				t.Fatalf("%s folded=%v, want %v", g.name, g.folded, states)
+			}
+		}
+	}
+	check(1, map[string]bool{"backend": false})
+	press(d, "u")
+	names := map[string]bool{"AES" + sep + "backend": false, "donate" + sep + "backend": true}
+	check(2, names)
+	clickOn(t, d, "▸ donate"+sep+"backend", d.sky.rows)
+	names["donate"+sep+"backend"] = false
+	check(2, names)
+	press(d, "a")
+	names["batch"+sep+"backend"] = true
+	check(3, names)
+	d.only = "codex"
+	d.gather("")
+	check(1, map[string]bool{"backend": false})
+	press(d, "left")
+	d.only = ""
+	d.gather("")
+	names["AES"+sep+"backend"] = true
+	check(3, names)
+	d.remember()
+	d = newDesk(e.hub)
+	check(3, names)
+	if d.legacyFolds["backend"] || !d.legacyFolds["other"] {
+		t.Fatal(d.legacyFolds)
+	}
+}
+
+func TestFoldMissingProjectSpelling(t *testing.T) {
+	d := fakeDesk(t, 2, 7)
+	d.byProj = true
+	for i, c := range d.convos {
+		c.proj = []string{"myapp", "MyApp"}[i]
+		c.s.Cwd = filepath.Join("work", c.proj)
+		c.s.cwdKey = filepath.Join("work", "myapp")
+	}
+	for range 2 {
+		d.regroup()
+		if len(d.groups) != 1 || d.groups[0].name != "MyApp" {
+			t.Fatal(d.groups)
+		}
+		slices.Reverse(d.found)
 	}
 }

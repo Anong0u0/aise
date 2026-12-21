@@ -51,7 +51,7 @@ func codexProcs(_ ...*processList) []codexProc {
 		}
 		cwd, _ := p.Cwd()
 		ms, _ := p.CreateTime()
-		out = append(out, codexProc{args, strings.TrimRight(cwd, `\`), time.UnixMilli(ms)})
+		out = append(out, codexProc{args, projectName(cwd), time.UnixMilli(ms)})
 	}
 	return out
 }

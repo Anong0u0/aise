@@ -284,9 +284,9 @@ func (d *desk) press(key string, k tea.KeyPressMsg) tea.Cmd {
 		d.startFinding()
 		return d.typing(key, k)
 	}
-	if name, ok := strings.CutPrefix(key, toFold); ok {
+	if groupKey, ok := strings.CutPrefix(key, toFold); ok {
 		d.pin()
-		if d.fold(name); !d.charting() { // 作息圖開著時，回清單就是回作息圖，會看不到收起來的結果
+		if d.fold(groupKey); !d.charting() { // 作息圖開著時，回清單就是回作息圖，會看不到收起來的結果
 			d.focusOn(onList)
 		}
 		return nil
@@ -455,7 +455,7 @@ func (d *desk) act(key string) tea.Cmd {
 	}
 	if g := d.foldedHere(); g != nil && !d.chartShown() && slices.Contains([]string{"enter", "space", "right", "l"}, key) {
 		d.list = listView{}
-		d.fold(g.name)
+		d.fold(g.key)
 		return nil
 	}
 	switch key {
@@ -511,7 +511,7 @@ func (d *desk) act(key string) tea.Cmd {
 		for _, g := range d.groups {
 			if !d.searching() && !g.folded && slices.Contains(g.convos, d.cur) {
 				d.list = listView{}
-				d.fold(g.name)
+				d.fold(g.key)
 			}
 		}
 		return nil
