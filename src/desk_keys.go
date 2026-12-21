@@ -286,9 +286,7 @@ func (d *desk) press(key string, k tea.KeyPressMsg) tea.Cmd {
 	}
 	if groupKey, ok := strings.CutPrefix(key, toFold); ok {
 		d.pin()
-		if d.fold(groupKey); !d.charting() { // 作息圖開著時，回清單就是回作息圖，會看不到收起來的結果
-			d.focusOn(onList)
-		}
+		d.fold(groupKey)
 		return nil
 	}
 	if key == toTalk || key == toPast {

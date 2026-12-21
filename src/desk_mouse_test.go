@@ -286,6 +286,59 @@ func TestMouseOpen(t *testing.T) {
 	}
 }
 
+// 焦點在別欄、或右邊開著設定時，點左欄哪裡都回清單，不換對話；捲軸只捲動
+func TestMouseBackToList(t *testing.T) {
+	for _, keys := range [][]string{{"right"}, {"right", "right"}, {","}, {"right", "?"}} {
+		for _, place := range []string{"清單下方", "搜尋框上方", "欄名橫線", "依時間"} {
+			d := fakeDesk(t, 8, 2)
+			d.resize(181, 53)
+			press(d, keys...)
+			cur, x, y := d.cur, 40, d.h-4
+			switch place {
+			case "搜尋框上方":
+				y = d.sky.rows
+			case "欄名橫線":
+				_, y = find(t, d, "依時間", d.sky.rows)
+			case "依時間":
+				x, y = find(t, d, "依時間", d.sky.rows)
+			}
+			if click(d, x, y); d.mode != atList || d.focus != onList || d.cur != cur || d.byProj != (place == "依時間") {
+				t.Errorf("按 %v 後點%s：mode=%d focus=%d 換段=%v 依專案=%v", keys, place, d.mode, d.focus, d.cur != cur, d.byProj)
+			}
+		}
+	}
+
+	// 作息圖開著時等於按 ←，回到作息圖；欄名和組名留在三欄，才看得到結果
+	d := fakeDesk(t, 8, 2)
+	d.resize(181, 53)
+	press(d, "tab", "space")
+	if clickOn(t, d, "依時間", d.sky.rows); d.focus != onTalk || !d.byProj {
+		t.Fatalf("從作息圖點欄名：focus=%d 依專案=%v", d.focus, d.byProj)
+	}
+	if clickOn(t, d, "▾", d.listTop()); d.focus != onTalk || len(d.folds) != 1 {
+		t.Fatalf("從作息圖點組名：focus=%d 收起=%v", d.focus, d.folds)
+	}
+	if click(d, 40, d.h-4); !d.chartShown() {
+		t.Fatal("點空白沒有回作息圖")
+	}
+
+	d = fakeDesk(t, 200, 3)
+	d.resize(181, 53)
+	press(d, "right")
+	list, _, _ := d.widths()
+	if click(d, list-1, d.h-5); d.focus != onTalk || d.list.top == 0 {
+		t.Fatalf("點左欄捲軸：focus=%d top=%d", d.focus, d.list.top)
+	}
+	d.resize(100, 30)
+	list, _, _ = d.widths()
+	press(d, "I")
+	if x, y := find(t, d, "忽略這段對話？", d.sky.rows); x >= list {
+		t.Fatalf("測試前提：小視窗應蓋到左欄，x=%d list=%d", x, list)
+	} else if click(d, x, y); d.todo != 'I' || d.focus != onTalk {
+		t.Fatalf("點小視窗換了焦點：todo=%c focus=%d", d.todo, d.focus)
+	}
+}
+
 // 在同一塊上移動不重畫，換到別塊才重畫
 func TestMouseMove(t *testing.T) {
 	d := fakeDesk(t, 40, 9)

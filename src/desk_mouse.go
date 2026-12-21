@@ -109,6 +109,7 @@ func (d *desk) pressed(at tea.Mouse) tea.Cmd {
 			m.held = false
 			return d.press("esc", tea.KeyPressMsg{})
 		}
+		d.backToList(at)
 		return nil
 	}
 	m.armed = m.spots[i]
@@ -136,8 +137,21 @@ func (d *desk) pressed(at tea.Mouse) tea.Cmd {
 		}
 		d.choose(s.c)
 		d.focusOn(onList)
+	case s.c == nil && !d.charting(): // 作息圖開著時，回清單就是回作息圖，會看不到點了的結果
+		d.backToList(at)
 	}
 	return nil
+}
+
+// backToList 是點左欄就回清單，等於按 ←
+func (d *desk) backToList(at tea.Mouse) {
+	if list, talk, _ := d.widths(); talk == 0 || d.boxed() || at.X >= list || at.Y < d.sky.rows || at.Y >= d.h-2 {
+		return
+	}
+	if d.mode.paged() {
+		d.turn(atList)
+	}
+	d.focusOn(onList)
 }
 
 // slide 開始拖捲軸；點在空的地方，那一塊先跳過來

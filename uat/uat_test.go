@@ -310,6 +310,11 @@ func TestMouse(t *testing.T) {
 	s.waitAll([]string{"第 0 段 第 60 句"}, []string{"第 0 段 第 1 句", "← 回中間"})
 	s.sendKey("Escape")
 	s.waitAll([]string{"第 0 行", "全部按鍵"}, nil)
+	s.click(170, 50)
+	s.waitScreen("← 回中間", "")
+	_, headY := s.findWord("依時間", 0, 8)
+	s.click(40, headY)
+	s.waitAll([]string{"1/80", "全部按鍵"}, []string{"← 回中間", "← 回清單"})
 
 	beforeTop := firstListRow(s.screen())
 	s.drag(a-1, 14, a-1, 48)
