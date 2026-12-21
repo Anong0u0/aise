@@ -364,7 +364,7 @@ func TestMouse(t *testing.T) {
 
 	s.sendText(",")
 	s.waitAll([]string{"換分頁", "底列提示", "自己排…"}, nil)
-	mx, my := s.findWord(" 精簡 ", 0, 8)
+	mx, my := s.findWord(" 全部顯示 ", 0, 8)
 	s.click(mx+2, my)
 	waitJSON(t, configPath, func(cfg map[string]any) bool {
 		hints, _ := cfg["hints"].([]any)
@@ -376,7 +376,13 @@ func TestMouse(t *testing.T) {
 	s.sendKey("Down", "Left")
 	waitJSON(t, configPath, func(cfg map[string]any) bool {
 		hints, _ := cfg["hints"].([]any)
-		return len(hints) >= 2 && hints[0] == "find" && hints[1] == "resume"
+		return len(hints) >= 2 && hints[0] == "move" && hints[1] == "resume"
+	})
+	gx, gy := s.findWord("#3", 0, 8)
+	s.drag(gx, gy, gx, gy-2)
+	waitJSON(t, configPath, func(cfg map[string]any) bool {
+		hints, _ := cfg["hints"].([]any)
+		return len(hints) == 16 && hints[0] == "read" && hints[1] == "move" && hints[2] == "resume"
 	})
 	s.sendKey("Escape")
 	s.waitAll([]string{"換分頁", "全部隱藏  ● 自訂"}, []string{"顯示中"})
@@ -388,7 +394,7 @@ func TestMouse(t *testing.T) {
 	})
 
 	s.sendText("]")
-	s.waitAll([]string{"換分頁", "依專案"}, nil)
+	s.waitAll([]string{"換分頁", "依專案"}, []string{"自己排…"})
 	px, py := s.findWord(" 依專案", 0, 8)
 	s.click(px+2, py)
 	waitJSON(t, viewPath, func(v map[string]any) bool { return v["byProject"] == true })

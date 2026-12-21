@@ -145,8 +145,6 @@ var hintItems = []hintItem{
 	{"quit", "q", "離開", "Quit"},
 }
 
-var minimalHintIDs = []string{"resume", "find", "name", "timeline", "settings", "help", "quit"}
-
 func hintByID(id string) (hintItem, bool) {
 	for _, h := range hintItems {
 		if h.id == id {
@@ -156,7 +154,7 @@ func hintByID(id string) (hintItem, bool) {
 	return hintItem{}, false
 }
 
-func defaultHintIDs() []string {
+func allHintIDs() []string {
 	out := make([]string, len(hintItems))
 	for i, h := range hintItems {
 		out[i] = h.id
@@ -179,7 +177,11 @@ func (d *desk) hints() []hint {
 	}
 	switch {
 	case d.mode == finding:
-		return []hint{{"", "↑↓", tr("換一段", "move"), 0}, {"", "Enter", tr("不再打字", "stop typing"), 1}, {"", "Esc", tr("清掉搜尋", "clear search"), 0}}
+		out := []hint{{"", "↑↓", tr("換一段", "move"), 0}, {"", "Enter", tr("不再打字", "stop typing"), 0}, {"", "Esc", tr("清掉搜尋", "clear search"), 1}}
+		if !d.hasSelection() {
+			out = out[1:]
+		}
+		return out
 	case d.mode == atHelp:
 		return []hint{{"", "↑↓", tr("捲動", "scroll"), 1}, {"", "Esc", tr("返回", "back"), 0}}
 	case d.mode == atSettings:
@@ -204,91 +206,64 @@ func (d *desk) hints() []hint {
 		return out
 	case d.focus == onPast:
 		return []hint{{"", "Enter", tr("接續", "resume"), 1}, {"", "↑↓", tr("捲動", "scroll"), 0}, {"", "←", tr("回中間", "back"), 0}, {"", "Esc", list, 1}}
-	case d.chartShown():
-		only := tr("只看這段", "this one only")
-		if d.alone {
-			only = tr("看全部對話", "all sessions")
-		}
-		out := []hint{
-			{"resume", "Enter", tr("接續", "resume"), 0},
-			{"move", "↑↓←→", tr("往那個方向走", "move"), 2},
-			{"read", tr("空白", "Space"), tr("看內容", "read"), 2},
-			{"only", "v", only, 1},
-			{"timeline", "Tab", tr("回清單", "list"), 0},
-			{"find", "/", tr("找", "find"), 2},
-			{"settings", ",", tr("設定", "settings"), 3},
-			{"help", "?", tr("全部按鍵", "all keys"), 1},
-			{"quit", "q", tr("離開", "quit"), 1},
-		}
-		if d.searching() {
-			out = append(out, hint{"", "Esc", tr("清掉搜尋", "clear search"), 0})
-		}
-		return out
-	case d.searching():
-		unnamed, auto := tr("只看命名", "named only"), tr("含自動化", "+ automated")
-		if d.scope() == namedSessions {
-			unnamed = tr("含未命名", "+ unnamed")
-		}
-		if d.scope() == browseSessions {
-			auto = tr("不含自動化", "no automated")
-		}
-		return []hint{
-			{"resume", "Enter", tr("接續", "resume"), 0},
-			{"move", "↑↓", tr("換一段", "move"), 4},
-			{"read", "→", tr("看內容", "read"), 2},
-			{"group", "[ ]", tr("跳組", "next group"), 3},
-			{"timeline", "Tab", tr("作息圖", "timeline"), 2},
-			{"find", "/", tr("改搜尋", "edit search"), 1},
-			{"name", "n", tr("命名", "name"), 2},
-			{"copyID", "i", tr("複製 ID", "copy ID"), 3},
-			{"unnamed", "u", unnamed, 3},
-			{"auto", "a", auto, 3},
-			{"help", "?", tr("全部按鍵", "all keys"), 3},
-			{"", "Esc", tr("清掉搜尋", "clear search"), 0},
-		}
 	}
-	return d.listHints()
+	return d.deskHints(d.chartShown(), d.searching())
 }
 
-func (d *desk) listHints() []hint {
-	by, unnamed := tr("依專案", "by project"), tr("含未命名", "+ unnamed")
-	if d.byProj {
-		by = tr("依時間", "by time")
-	}
-	if d.unnamed {
-		unnamed = tr("只看命名的", "named only")
-	}
-	enter, right, folded := tr("接續", "resume"), tr("看內容", "read"), d.foldedHere() != nil
-	if folded {
-		enter, right = tr("展開", "unfold"), tr("展開", "unfold")
-	}
-	out := []hint{
-		{"resume", "Enter", enter, 0},
-		{"move", "↑↓", tr("換一段", "move"), 4},
-		{"read", "→", right, 2},
-		{"fold", "←", tr("收起", "fold"), 5},
-		{"timeline", "Tab", tr("作息圖", "timeline"), 1},
-		{"find", "/", tr("找", "find"), 1},
-		{"name", "n", tr("命名", "name"), 1},
-		{"copyID", "i", tr("複製 ID", "copy ID"), 3},
-		{"unnamed", "u", unnamed, 2},
-		{"project", "p", by, 3},
-		{"group", "[ ]", tr("跳組", "next group"), 5},
-		{"settings", ",", tr("設定", "settings"), 4},
-		{"help", "?", tr("全部按鍵", "all keys"), 0},
-		{"quit", "q", tr("離開", "quit"), 0},
-	}
-	if d.unnamed {
-		auto := tr("含自動化", "+ automated")
-		if d.auto {
-			auto = tr("不含自動化", "no automated")
+// deskHints 是清單、搜尋結果和作息圖的底列，三邊同一個順序。
+// 預設不列的只有方向鍵，和搜尋框裡已經寫著的 /；窄到只放得下清單時還是列 →，不按就看不到內容
+func (d *desk) deskHints(chart, search bool) []hint {
+	either := func(on bool, yes, no string) string {
+		if on {
+			return yes
 		}
-		i := slices.IndexFunc(out, func(h hint) bool { return h.id == "unnamed" })
-		out = slices.Insert(out, i+1, hint{"auto", "a", auto, 4})
+		return no
 	}
-	if folded {
-		out = slices.DeleteFunc(out, func(h hint) bool { return h.id == "fold" })
+	_, talk, _ := d.widths()
+	some, folded, all := d.hasSelection(), !chart && d.foldedHere() != nil, d.hub.conf.Hints != nil
+	move := hint{"move", "↑↓", tr("換一段", "move"), 10}
+	read := hint{"read", "→", either(folded, tr("展開", "unfold"), tr("看內容", "read")), 10}
+	tab := hint{"timeline", "Tab", tr("作息圖", "timeline"), 4}
+	only := hint{"only", "v", either(d.alone, tr("看全部對話", "all sessions"), tr("只看這段", "this one only")), 7}
+	find := hint{"find", "/", either(search, tr("改搜尋", "edit search"), tr("找", "find")), 10}
+	esc := hint{"", "Esc", tr("清掉搜尋", "clear search"), 8}
+	narrow := talk == 0 && !folded
+	if narrow {
+		read.rank = 1
 	}
+	if chart {
+		move.key, move.what = "↑↓←→", tr("往那個方向走", "move")
+		read = hint{"read", tr("空白", "Space"), tr("看內容", "read"), 5}
+		tab = hint{"timeline", "Tab", tr("回清單", "list"), 1}
+		find = hint{"find", "/", tr("找", "find"), 4}
+		esc.rank = 0
+		if d.alone {
+			only.rank = 1
+		}
+	}
+	var out []hint
+	add := func(show bool, h hint) {
+		if show {
+			out = append(out, h)
+		}
+	}
+	add(some, hint{"resume", "Enter", either(folded, tr("展開", "unfold"), tr("接續", "resume")), 0})
+	add(some && all, move)
+	add(some && (all || chart || narrow), read)
+	add(some && !chart && !search && !folded && all, hint{"fold", "←", tr("收起", "fold"), 10})
+	add(d.cur != nil, tab)
+	add(chart, only)
+	add(all || chart, find)
+	add(!chart && some, hint{"name", "n", tr("命名", "name"), 5})
+	add(!chart && some, hint{"copyID", "i", tr("複製 ID", "copy ID"), 8})
+	add(true, hint{"unnamed", "u", either(d.scope() == namedSessions, tr("含未命名", "+ unnamed"), tr("只看命名", "named only")), 2})
+	add(search || d.unnamed, hint{"auto", "a", either(d.scope() == browseSessions, tr("不含自動化", "no automated"), tr("含自動化", "+ automated")), 2})
+	add(!chart && !search, hint{"project", "p", either(d.byProj, tr("依時間", "by time"), tr("依專案", "by project")), 7})
+	add(!chart && some, hint{"group", "[ ]", tr("跳組", "next group"), 9})
+	add(true, hint{"settings", ",", tr("設定", "settings"), 3})
+	add(true, hint{"help", "?", tr("全部按鍵", "all keys"), 0})
+	add(chart || !search, hint{"quit", "q", tr("離開", "quit"), 6})
+	add(search, esc)
 	return out
 }
 
@@ -296,7 +271,6 @@ func (d *desk) fitHints(hs []hint, custom *[]string) (fitted []hint, gap, droppe
 	if custom != nil && len(*custom) == 0 {
 		return nil, 0, 0
 	}
-	ordered := false
 	if custom != nil {
 		byID := map[string]hint{}
 		var extra []hint
@@ -313,7 +287,7 @@ func (d *desk) fitHints(hs []hint, custom *[]string) (fitted []hint, gap, droppe
 				picked = append(picked, h)
 			}
 		}
-		hs, ordered = append(picked, extra...), true
+		hs = append(picked, extra...)
 		if len(hs) == 0 {
 			return nil, 0, 0
 		}
@@ -326,25 +300,15 @@ func (d *desk) fitHints(hs []hint, custom *[]string) (fitted []hint, gap, droppe
 		used += width(h)
 	}
 	gap = 4
-	for used+gap*(len(hs)-1) > d.w-2*pad && len(hs) > 1 { // 放不下先收窄間隔，再省略：自訂順序從右邊省，預設照 rank
+	for used+gap*(len(hs)-1) > d.w-2*pad && len(hs) > 1 { // 放不下先收窄間隔，再照 rank 省略
 		if gap > 2 {
 			gap--
 			continue
 		}
-		worst := len(hs) - 1
-		if ordered {
-			for i := len(hs) - 1; i >= 0; i-- {
-				if hs[i].id != "" {
-					worst = i
-					break
-				}
-			}
-		} else {
-			worst = 0
-			for i, h := range hs {
-				if h.rank >= hs[worst].rank {
-					worst = i
-				}
+		worst := 0
+		for i, h := range hs {
+			if h.rank >= hs[worst].rank {
+				worst = i
 			}
 		}
 		used -= width(hs[worst])
@@ -379,7 +343,7 @@ func (d *desk) footer() line {
 		return line{{text: d.note, ink: inkAsk, bold: true}}
 	}
 	custom := d.hub.conf.Hints
-	if custom != nil && len(*custom) == 0 {
+	if custom != nil && len(*custom) == 0 && !d.mode.paged() {
 		return nil
 	}
 	var use *[]string
@@ -399,7 +363,7 @@ func (d *desk) helpLines(w int) []line {
 		name string
 		keys [][2]string
 	}{
-		{tr("選一段", "Pick a session"), [][2]string{{"↑ ↓ / j k", tr("換一段", "move")}, {"[ ]", tr("跳到上一組、下一組", "previous or next group")}, {"← →", tr("收起這一組、展開", "fold this group, unfold it")}, {"-", tr("收起所有群組", "fold all groups")}, {"+", tr("展開所有群組", "unfold all groups")}, {"*", tr("反轉每組的開合狀態", "toggle each group")}, {"PgUp PgDn", tr("一次多跳幾段", "jump several at once")}, {"g G", tr("第一段、最後一段", "first, last")}, {"/", fmt.Sprintf(tr("找：名稱、你說過的、它回的，搜中按 %s / %s 換範圍；直接打中文也行", "find in names, your messages, replies; %s / %s change scope"), d.label("u"), d.label("a"))}, {"Esc", tr("清掉搜尋", "clear search")}}},
+		{tr("選一段", "Pick a session"), [][2]string{{"↑ ↓ / j k", tr("換一段", "move")}, {"[ ]", tr("跳到上一組、下一組", "previous or next group")}, {"← →", tr("收起這一組、展開", "fold this group, unfold it")}, {"-", tr("收起所有群組", "fold all groups")}, {"+", tr("展開所有群組", "unfold all groups")}, {"*", tr("反轉每組的開合狀態", "toggle each group")}, {"PgUp PgDn", tr("一次多跳幾段", "jump several at once")}, {"g G", tr("第一段、最後一段", "first, last")}, {"/", fmt.Sprintf(tr("找：名稱、你說過的、它回的，搜中按 %s / %s 換範圍；直接打中文也行", "find in names, your messages, replies; %s / %s change scope"), d.label("u"), d.label("a"))}, {"Esc", tr("清掉搜尋、回上一層，在清單上是離開", "clear search or go back; on the list, quit")}}},
 		{tr("看", "View"), [][2]string{{"→", tr("進到中間那欄，再按一次到右邊；↑ ↓ 捲動", "go to the middle column, again for the right one; ↑ ↓ scroll")}, {"←", tr("回上一欄", "back one column")}, {"Tab", tr("作息圖，再按一次回清單", "timeline, again for the list")}, {"v", tr("作息圖只看選中那段", "timeline of this session only")}, {"p", tr("依專案、依時間", "by project, by time")}, {"t", tr("換一家工具", "switch tool")}, {"u", tr("列出未命名的", "list unnamed sessions")}, {"a", fmt.Sprintf(tr("列出自動化的（先按 %s）", "list automated sessions (after %s)"), d.label("u"))}, {"r", tr("重讀", "reload")}, {",", tr("設定，按鍵也在裡面改", "settings, including keys")}}},
 		{tr("做", "Do"), [][2]string{{"Enter", tr("接續這段對話", "resume this session")}, {"n", tr("命名", "name")}, {"i", tr("查看並複製 ID，也可以直接點 ID", "show and copy the session ID, or click it")}, {"d", tr("拿掉名字", "remove the name")}, {"D", tr("永久刪除", "delete for good")}, {"I", tr("忽略，之後不再列出", "ignore, never list again")}, {"q", tr("離開", "quit")}}},
 		{tr("打字時", "While typing"), [][2]string{{"← →", tr("移動游標，加 Ctrl 一次一個詞", "move the cursor, with Ctrl by word")}, {"Home End", tr("最前面、最後面", "start, end")}, {"Ctrl+W", tr("刪掉前一個詞", "delete the previous word")}, {"Ctrl+U", tr("刪到最前面", "delete to the start")}, {"Ctrl+K", tr("刪到最後面", "delete to the end")}}},

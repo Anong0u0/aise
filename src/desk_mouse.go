@@ -29,7 +29,7 @@ type mouse struct {
 	held   bool
 	down   tea.Mouse
 	armed  spot           // 按下時點到的，放開時還在上面才算
-	drag   func(x, y int) // 正在拖捲軸或分隔線；nil 是沒有
+	drag   func(x, y int) // 正在拖捲軸、分隔線、作息圖或底列提示；nil 是沒有
 	last   spot           // 上一次點的，再點一次就是連點兩下
 	lastAt time.Time
 	twice  bool
@@ -181,11 +181,19 @@ func (d *desk) stretch(col column) {
 	}
 }
 
-// dragged 是按著移動：拖捲軸、分隔線、作息圖畫布，不然就是選字
+// dragged 是按著移動：拖捲軸、分隔線、底列提示、作息圖畫布，不然就是選字
 func (d *desk) dragged(at tea.Mouse) {
 	m, p := &d.mouse, &d.picked
 	if m.drag != nil {
 		m.drag(at.X, at.Y)
+		return
+	}
+	if row, ok := strings.CutPrefix(m.armed.key, hintKey); ok {
+		if at.Y != m.down.Y {
+			m.last = spot{}
+			m.drag = d.hintDrag(row)
+			m.drag(at.X, at.Y)
+		}
 		return
 	}
 	if d.chartShown() && !d.boxed() {

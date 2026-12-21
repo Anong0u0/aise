@@ -141,6 +141,7 @@ type desk struct {
 	follow     bool // 設定捲到選中的那列
 	pick       int
 	sheet      int      // 設定頁在第幾個分頁
+	hintRoom   int      // 拖曳時預覽最多佔過幾列，折行變少也不讓底下的列跳動
 	keptHints  []string // 這次開著時自己排過的底列提示，換成檔位後還能切回來
 	hintPick   int
 	field      input

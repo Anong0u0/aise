@@ -52,6 +52,7 @@ func TestFold(t *testing.T) {
 	d := fakeDesk(t, 40, 5)
 	d.hub.tools = NewHub(t.TempDir()).tools
 	d.resize(181, 53)
+	d.applyHintPreset(1)
 	press(d, "p", "down")
 	first, next, cur := d.groups[0], d.groups[1], d.cur
 	inside := func(g *group) bool {

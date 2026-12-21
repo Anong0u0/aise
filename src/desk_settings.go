@@ -3,6 +3,7 @@ package src
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"slices"
@@ -185,10 +186,10 @@ func (d *desk) settings() []settingGroup {
 
 	title := ""
 	if d.h < 36 {
-		title = tr("視窗要 36 列高才有大字", "needs 36+ rows")
+		title = tr("視窗要 36 列高才有大字", "Large needs 36+ rows")
 	}
 	preset := d.hintPreset()
-	hintOpts := []string{tr("預設", "Default"), tr("精簡", "Minimal"), tr("全部隱藏", "Hidden")}
+	hintOpts := []string{tr("預設", "Default"), tr("全部顯示", "All"), tr("全部隱藏", "Hidden")}
 	if preset < 0 || d.keptHints != nil {
 		hintOpts = append(hintOpts, tr("自訂", "Custom"))
 	}
@@ -708,7 +709,7 @@ func settingRow(s setting, i, labelW, room int) (rows []line, spill bool) {
 
 // hintSample 是清單底列現在的樣子。設定頁的底列換成設定用的提示，所以寫在選項底下給人對照
 func (d *desk) hintSample(w int) line {
-	hs, _, _ := d.fitHints(d.listHints(), d.hub.conf.Hints)
+	hs, _, _ := d.fitHints(d.deskHints(false, false), d.hub.conf.Hints)
 	var out line
 	for _, h := range hs {
 		key, gap := d.label(h.key), ""
@@ -744,8 +745,8 @@ func (s setting) width() int {
 }
 
 func (d *desk) activeHintIDs() []string {
-	if d.hub.conf.Hints == nil {
-		return defaultHintIDs()
+	if d.hub.conf.Hints == nil { // 作息圖和窄視窗才列的也算，不然改一次順序就不見了
+		return slices.DeleteFunc(allHintIDs(), func(id string) bool { return id == "move" || id == "fold" })
 	}
 	var out []string
 	seen := map[string]bool{}
@@ -769,7 +770,7 @@ func (d *desk) hiddenHintIDs() []string {
 	return out
 }
 
-// hintPreset 是底列提示用哪個檔位：0 預設、1 精簡、2 全部隱藏、-1 自己排的
+// hintPreset 是底列提示用哪個檔位：0 預設、1 全部顯示、2 全部隱藏、-1 自己排的
 func (d *desk) hintPreset() int {
 	if d.hub.conf.Hints == nil {
 		return 0
@@ -778,7 +779,7 @@ func (d *desk) hintPreset() int {
 	if len(cur) == 0 {
 		return 2
 	}
-	if slices.Equal(cur, minimalHintIDs) {
+	if slices.Equal(cur, allHintIDs()) {
 		return 1
 	}
 	return -1
@@ -790,7 +791,7 @@ func (d *desk) applyHintPreset(i int) {
 		d.hub.conf.Hints = nil
 		d.save("hints", nil)
 	case 1:
-		d.saveHints(minimalHintIDs)
+		d.saveHints(allHintIDs())
 	case 2:
 		d.saveHints([]string{})
 	}
@@ -809,18 +810,14 @@ func (d *desk) hintLines(w int) (out []line, at int) {
 	d.hintPick = max(0, min(len(active)+len(hidden)-1, d.hintPick))
 
 	// 一個提示一個提示地折行，鍵名和說明才不會拆開
-	prevHead := tr("預覽", "Preview")
+	prevHead := tr("清單預覽", "List preview")
 	var prevLines []line
 	if d.hub.conf.Hints != nil && len(*d.hub.conf.Hints) == 0 {
 		prevLines = wrap(line{{text: fmt.Sprintf(tr("（全部隱藏；已複製等訊息與 %s 仍可用）", "(hidden; notices and %s still work)"), d.label("?")), ink: inkFaint}}, w)
 	} else {
-		hs, hGap, dropped := d.fitHints(d.listHints(), d.hub.conf.Hints)
+		hs, hGap, dropped := d.fitHints(d.deskHints(false, false), d.hub.conf.Hints)
 		if dropped > 0 {
-			if d.hub.conf.Hints == nil {
-				prevHead = fmt.Sprintf(tr("預覽（目前視窗放不下，會省略 %d 項）", "Preview (%d omitted at this width)"), dropped)
-			} else {
-				prevHead = fmt.Sprintf(tr("預覽（目前視窗放不下，會省略最後 %d 項）", "Preview (last %d omitted at this width)"), dropped)
-			}
+			prevHead = fmt.Sprintf(tr("清單預覽（目前視窗放不下，會省略 %d 項）", "List preview (%d omitted at this width)"), dropped)
 		}
 		var cur line
 		used := 0
@@ -847,17 +844,18 @@ func (d *desk) hintLines(w int) (out []line, at int) {
 			prevLines = append(prevLines, cur)
 		}
 	}
+	if d.mouse.drag == nil {
+		d.hintRoom = 0
+	}
+	d.hintRoom = max(d.hintRoom, len(prevLines))
 	out = append(out, line{{text: prevHead, ink: inkTitle, bold: true}})
 	out = append(out, prevLines...)
+	out = append(out, make([]line, d.hintRoom-len(prevLines))...)
 
 	keyW := 8
-	arrowW := 6
-	if w < 30 {
-		arrowW = 0
-	}
-	nameW := max(6, w-4-keyW-arrowW-2)
+	nameW := max(6, w-6-keyW-2)
 
-	out = append(out, nil, line{{text: tr("顯示中（依序）", "Shown (in order)"), ink: inkTitle, bold: true}, {text: tr("   ←→ 調順序  Enter 關閉", "   ←→ reorder  Enter hide"), ink: inkFaint}})
+	out = append(out, nil, line{{text: tr("顯示中（依序）", "Shown (in order)"), ink: inkTitle, bold: true}, {text: tr("   拖曳或 ←→ 調順序  Enter 關閉", "   drag or ←→ to reorder  Enter hide"), ink: inkFaint}})
 	if len(active) == 0 {
 		out = append(out, line{{text: tr("  （目前沒有顯示任何提示）", "  (none shown)"), ink: inkFaint}})
 	}
@@ -867,40 +865,69 @@ func (d *desk) hintLines(w int) (out []line, at int) {
 			at = len(out)
 		}
 		rk := hintKey + strconv.Itoa(i)
-		row := line{
-			{text: padRight(fmt.Sprintf("#%d", i+1), 4) + padRight(trim(tr(h.zh, h.en), nameW), nameW) + "  ", ink: inkBody, key: rk},
+		out = append(out, line{
+			{text: "↕ " + padRight(fmt.Sprintf("#%d", i+1), 4) + padRight(trim(tr(h.zh, h.en), nameW), nameW) + "  ", ink: inkBody, key: rk},
 			{text: padRight(trim(d.label(h.key), keyW), keyW), ink: inkDim, key: rk},
-		}
-		if arrowW > 0 {
-			up := run{text: "   ", ink: inkFaint}
-			if i > 0 {
-				up = run{text: " ↑ ", ink: inkMain, key: fmt.Sprintf("%su:%d", hintKey, i)}
-			}
-			dn := run{text: "   ", ink: inkFaint}
-			if i < len(active)-1 {
-				dn = run{text: " ↓ ", ink: inkMain, key: fmt.Sprintf("%sd:%d", hintKey, i)}
-			}
-			row = append(row, up, dn)
-		}
-		out = append(out, row)
+		})
 	}
 
-	if len(hidden) > 0 {
-		out = append(out, nil, line{{text: tr("未顯示", "Hidden"), ink: inkTitle, bold: true}, {text: tr("   Enter 開啟", "   Enter show"), ink: inkFaint}})
-		for j, id := range hidden {
-			h, _ := hintByID(id)
-			if len(active)+j == d.hintPick {
-				at = len(out)
-			}
-			rk := hintKey + strconv.Itoa(len(active)+j)
-			row := line{
-				{text: padRight("—", 4) + padRight(trim(tr(h.zh, h.en), nameW), nameW) + "  ", ink: inkFaint, key: rk},
-				{text: padRight(trim(d.label(h.key), keyW), keyW), ink: inkFaint, key: rk},
-			}
-			out = append(out, row)
+	out = append(out, nil, line{{text: tr("未顯示", "Hidden"), ink: inkTitle, bold: true}, {text: tr("   拖上去或 Enter 開啟", "   drag up or Enter to show"), ink: inkFaint}})
+	if len(hidden) == 0 {
+		out = append(out, line{{text: padRight(tr("  （拖到這裡就不顯示）", "  (drop here to hide)"), w), ink: inkFaint, key: hintKey + strconv.Itoa(len(active))}})
+	}
+	for j, id := range hidden {
+		h, _ := hintByID(id)
+		if len(active)+j == d.hintPick {
+			at = len(out)
 		}
+		rk := hintKey + strconv.Itoa(len(active)+j)
+		out = append(out, line{
+			{text: "↕ " + padRight("—", 4) + padRight(trim(tr(h.zh, h.en), nameW), nameW) + "  ", ink: inkFaint, key: rk},
+			{text: padRight(trim(d.label(h.key), keyW), keyW), ink: inkFaint, key: rk},
+		})
 	}
 	return out, at
+}
+
+// hintDrag 是拖第 row 項：拖到哪一列就排到哪裡，跨過「未顯示」就是開關
+func (d *desk) hintDrag(row string) func(x, y int) {
+	from, _ := strconv.Atoi(row)
+	ids := append(d.activeHintIDs(), d.hiddenHintIDs()...)
+	if from >= len(ids) { // 「拖到這裡」那一列
+		return func(_, _ int) {}
+	}
+	id := ids[from]
+	return func(_, y int) {
+		d.follow = false
+		if top := d.sky.rows + 3; y <= top { // 拖到上下緣，沒列出的跟著捲出來
+			d.scroll--
+		} else if y >= top+d.rows()-1 {
+			d.scroll++
+		}
+		to, off := from, math.MaxInt // 移得快會跳過幾列，停在空白處就算最近的那一列；off 是在它下面幾列
+		for _, s := range d.mouse.spots {
+			if row, ok := strings.CutPrefix(s.key, hintKey); ok && max(y-s.y0, s.y0-y) < max(off, -off) {
+				off = y - s.y0
+				to, _ = strconv.Atoi(row)
+			}
+		}
+		active := d.activeHintIDs()
+		n, at := len(active), slices.Index(active, id)
+		if at < 0 && (to == n-1 && off > 0 || n == 0 && to == 0 && off < -1) { // 最後一項下面，或一項都沒顯示時「未顯示」的上面
+			to, n = n, n+1
+		}
+		if to == at || to >= n && at < 0 {
+			return
+		}
+		if at >= 0 {
+			active = slices.Delete(active, at, at+1)
+		}
+		if to < n {
+			active = slices.Insert(active, to, id)
+		}
+		d.saveHints(active)
+		d.hintPick = slices.Index(append(active, d.hiddenHintIDs()...), id)
+	}
 }
 
 func (d *desk) hintPress(key string) tea.Cmd {
@@ -917,16 +944,6 @@ func (d *desk) hintPress(key string) tea.Cmd {
 	}
 	if rest, ok := strings.CutPrefix(key, hintKey); ok {
 		d.follow = false
-		if uStr, ok := strings.CutPrefix(rest, "u:"); ok {
-			idx, _ := strconv.Atoi(uStr)
-			moveActive(idx, -1)
-			return nil
-		}
-		if dStr, ok := strings.CutPrefix(rest, "d:"); ok {
-			idx, _ := strconv.Atoi(dStr)
-			moveActive(idx, 1)
-			return nil
-		}
 		d.hintPick, _ = strconv.Atoi(rest)
 		key = "enter"
 	} else if at := d.hintPick; scrolled(&at, key, d.rows()) {

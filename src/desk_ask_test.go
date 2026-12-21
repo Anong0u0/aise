@@ -5,10 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -305,14 +307,15 @@ func TestFooterHints(t *testing.T) {
 		t.Fatalf("Esc 未回外觀分頁自己排：mode=%d sheet=%d pick=%v", d.mode, d.sheet, d.settingAt(d.pick))
 	}
 
-	choosePreset("精簡")
-	if d.hub.conf.Hints == nil || !slices.Equal(*d.hub.conf.Hints, minimalHintIDs) {
-		t.Fatalf("精簡檔位 = %v", d.hub.conf.Hints)
+	choosePreset("全部顯示")
+	if d.hub.conf.Hints == nil || !slices.Equal(*d.hub.conf.Hints, allHintIDs()) {
+		t.Fatalf("全部顯示檔位 = %v", d.hub.conf.Hints)
 	}
-	if openHints(); !strings.Contains(screen(d), "Enter 接續") || !strings.Contains(screen(d), "q 離開") {
+	if openHints(); !strings.Contains(screen(d), "[ ] 跳組") || !strings.Contains(screen(d), "拖到這裡就不顯示") {
 		t.Errorf("編輯頁預覽未更新：\n%s", screen(d))
 	}
-	// 精簡有 7 項（0..6），未顯示從 7 開始：7=move、8=read、9=fold；停在 8(read) 連按兩次 Enter 應依序開 read、fold，不可倒退開 move
+	d.saveHints([]string{"resume", "find", "name", "timeline", "settings", "help", "quit"})
+	// 顯示 7 項（0..6），未顯示從 7 開始：7=move、8=read、9=fold；停在 8(read) 連按兩次 Enter 應依序開 read、fold，不可倒退開 move
 	d.hintPick = 8
 	press(d, "enter")
 	if got := d.activeHintIDs(); got[len(got)-1] != "read" || d.hintPick != 9 {
@@ -383,6 +386,9 @@ func TestFooterHints(t *testing.T) {
 	d.resize(181, 54)
 
 	choosePreset("全部隱藏")
+	if got := footer(); !strings.Contains(got, "Esc 返回") {
+		t.Errorf("全部隱藏時設定頁自己的提示也不見：%q", got)
+	}
 	backToList()
 	if got := footer(); got != "" {
 		t.Fatalf("全部隱藏後底列還有字：%q", got)
@@ -420,15 +426,6 @@ func TestFooterHints(t *testing.T) {
 	if !slices.Equal(*d.hub.conf.Hints, []string{"name", "find", "quit"}) || d.hintPick != 2 {
 		t.Fatalf("再按 → 下移失敗：hints=%v pick=%d", *d.hub.conf.Hints, d.hintPick)
 	}
-	// 點第 2 項的 ↑ 按鈕把「找」移到第 1 位
-	screen(d)
-	xUp, yUp := find(t, d, "↑", d.sky.rows)
-	click(d, xUp, yUp)
-	if !slices.Equal(*d.hub.conf.Hints, []string{"find", "name", "quit"}) {
-		t.Fatalf("點 ↑ 調序失敗：hints=%v", *d.hub.conf.Hints)
-	}
-	d.hintPick = 0
-	press(d, "right")
 	backToList()
 	got := footer()
 	iName, iFind, iQuit := strings.Index(got, "n 命名"), strings.Index(got, "/ 找"), strings.Index(got, "q 離開")
@@ -465,13 +462,13 @@ func TestFooterHints(t *testing.T) {
 	}
 	d.resize(181, 54)
 
-	// 窄視窗搜尋時，自訂提示省略應先省使用者選的項目，保留 Esc 清掉搜尋
-	all := defaultHintIDs()
+	// 自己排過，窄視窗放不下時一樣照重要性省略，留著排在最後的 Enter
+	all := append(allHintIDs()[1:], "resume")
 	d.hub.conf.Hints = &all
 	d.resize(80, 30)
 	press(d, "/", "名字", "enter")
-	if got := footer(); !strings.Contains(got, "Esc 清掉搜尋") {
-		t.Errorf("窄視窗搜尋時 Esc 清掉搜尋被砍掉：%q", got)
+	if got := footer(); !strings.Contains(got, "? 全部按鍵  Enter 接續") {
+		t.Errorf("窄視窗自己排的底列少了 ? 或 Enter：%q", got)
 	}
 	press(d, "esc")
 	d.hub.conf.Keys = keymap{"help": "F"}
@@ -489,6 +486,166 @@ func TestFooterHints(t *testing.T) {
 	backToList()
 	if got := footer(); !strings.Contains(got, "Enter 接續") || !strings.Contains(got, "? 全部按鍵") {
 		t.Errorf("還原預設後底列：%q", got)
+	}
+}
+
+func TestDefaultHints(t *testing.T) {
+	line := func(d *desk) string { return strings.TrimSpace(strings.Split(screen(d), "\n")[d.h-1]) }
+	for _, tc := range []struct {
+		w       int
+		unnamed bool
+		keys    []string
+		footer  string
+	}{
+		{178, false, nil, "Enter 接續    Tab 作息圖    n 命名    i 複製 ID    u 含未命名    p 依專案    [ ] 跳組    , 設定    ? 全部按鍵    q 離開"},
+		{178, true, nil, "Enter 接續    Tab 作息圖    n 命名    i 複製 ID    u 只看命名    a 含自動化    p 依專案    [ ] 跳組    , 設定    ? 全部按鍵    q 離開"},
+		{178, false, []string{"left"}, "Enter 展開    Tab 作息圖    n 命名    i 複製 ID    u 含未命名    p 依專案    [ ] 跳組    , 設定    ? 全部按鍵    q 離開"},
+		{178, false, []string{"tab"}, "Enter 接續    空白 看內容    Tab 回清單    v 只看這段    / 找    u 含未命名    , 設定    ? 全部按鍵    q 離開"},
+		{178, false, []string{"/", "名字", "enter"}, "Enter 接續    Tab 作息圖    n 命名    i 複製 ID    u 只看命名    a 含自動化    [ ] 跳組    , 設定    ? 全部按鍵    Esc 清掉搜尋"},
+		{178, false, []string{"/", "找不到", "enter"}, "Tab 作息圖    u 只看命名    a 含自動化    , 設定    ? 全部按鍵    Esc 清掉搜尋"},
+		{80, false, nil, "Enter 接續   Tab 作息圖   n 命名   u 含未命名   , 設定   ? 全部按鍵   q 離開"},
+		{80, true, nil, "Enter 接續  Tab 作息圖  n 命名  u 只看命名  a 含自動化  , 設定  ? 全部按鍵"},
+		{80, false, []string{"/", "名字", "enter"}, "Enter 接續  Tab 作息圖  n 命名  u 只看命名  a 含自動化  , 設定  ? 全部按鍵"},
+		{60, false, nil, "Enter 接續   → 看內容   u 含未命名   , 設定   ? 全部按鍵"},
+		{40, false, nil, "Enter 接續    → 看內容    ? 全部按鍵"},
+		{40, false, []string{"tab"}, "Enter 接續   Tab 回清單   ? 全部按鍵"},
+		{40, false, []string{"/", "名字"}, "↑↓ 換一段    Enter 不再打字"},
+	} {
+		d := fakeDesk(t, 10, 3)
+		d.unnamed = tc.unnamed
+		d.resize(tc.w, 45)
+		press(d, tc.keys...)
+		if got := line(d); got != tc.footer {
+			t.Errorf("寬 %d %v：\n%s\n應為\n%s", tc.w, tc.keys, got, tc.footer)
+		}
+	}
+
+	// 從預設改一次順序，任何畫面原本看得到的都不能不見
+	for _, w := range []int{178, 120, 80, 60, 40} {
+		for _, keys := range [][]string{nil, {"tab"}, {"/", "名字", "enter"}} {
+			d := fakeDesk(t, 10, 3)
+			d.resize(w, 45)
+			press(d, keys...)
+			before, _, _ := d.fitHints(d.hints(), nil)
+			ids := d.activeHintIDs()
+			ids[0], ids[1] = ids[1], ids[0]
+			d.saveHints(ids)
+			after, _, _ := d.fitHints(d.hints(), d.hub.conf.Hints)
+			for _, h := range before {
+				if !slices.ContainsFunc(after, func(a hint) bool { return a.key == h.key }) {
+					t.Errorf("寬 %d %v：改過順序後少了「%s %s」", w, keys, h.key, h.what)
+				}
+			}
+		}
+	}
+
+	// 沒有對話時，不列按了沒反應的鍵
+	d := fakeDesk(t, 0, 3)
+	d.saveHints(allHintIDs())
+	d.resize(178, 45)
+	if got := line(d); got != "/ 找    u 只看命名    a 含自動化    p 依專案    , 設定    ? 全部按鍵    q 離開" {
+		t.Errorf("沒有對話時的底列：%s", got)
+	}
+}
+
+// 底列提示用拖的排：拖到哪一列就排到哪裡，跨過「未顯示」是開關
+func TestHintDrag(t *testing.T) {
+	for _, size := range []struct {
+		w, h int
+		up   string // 先往上拖到第一位的那項
+	}{{181, 54, "help"}, {100, 30, "help"}, {80, 24, "name"}} { // 100 寬時預覽會在兩列和三列之間變，80×24 放不下整頁
+		d := fakeDesk(t, 10, 3)
+		d.resize(size.w, size.h)
+		press(d, ",")
+		d.pick = d.arrangeAt()
+		press(d, "enter")
+		rowOf := func(id string) (x, y int) {
+			t.Helper()
+			screen(d)
+			key := hintKey + strconv.Itoa(slices.Index(append(d.activeHintIDs(), d.hiddenHintIDs()...), id))
+			i := slices.IndexFunc(d.mouse.spots, func(s spot) bool { return s.key == key })
+			if i < 0 {
+				t.Fatalf("%v 畫面上沒有 %s", size, id)
+			}
+			return d.mouse.spots[i].x0 + 4, d.mouse.spots[i].y0
+		}
+		x, y := 0, 0
+		move := func(to int) {
+			x, y = x^1, to
+			d.handle(tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
+			screen(d)
+		}
+		grab := func(id string) {
+			t.Helper()
+			x, y = rowOf(id)
+			d.handle(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+		}
+		drop := func(id string, active, hidden []string) {
+			t.Helper()
+			if cmd := d.handle(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft}); cmd != nil || d.picked.on {
+				t.Fatalf("%v 拖 %s 變成選字", size, id)
+			}
+			conf, err := readConfig(d.hub.home)
+			must(t, err)
+			if got := d.activeHintIDs(); !slices.Equal(got, active) || !slices.Equal(d.hiddenHintIDs(), hidden) || !slices.Equal(*conf.Hints, active) {
+				t.Fatalf("%v 拖 %s 後：\n顯示 %v\n應為 %v\n未顯示 %v，應為 %v\n存檔 %v", size, id, got, active, d.hiddenHintIDs(), hidden, *conf.Hints)
+			}
+			if ids := append(active, hidden...); ids[d.hintPick] != id {
+				t.Fatalf("%v 拖 %s 後選中 %s", size, id, ids[d.hintPick])
+			}
+		}
+
+		// 一列一列往上拖，預覽重新折行也不讓底下的列往回跳
+		ids := allHintIDs()
+		d.saveHints(ids)
+		grab(size.up)
+		for _, top := rowOf(ids[0]); y > top; {
+			move(y - 1)
+			_, now := rowOf(d.activeHintIDs()[0])
+			if now < top {
+				t.Fatalf("%v 拖曳途中第一項從第 %d 列跳回第 %d 列", size, top, now)
+			}
+			top = now
+		}
+		ids = slices.Insert(slices.DeleteFunc(ids, func(id string) bool { return id == size.up }), 0, size.up)
+		drop(size.up, ids, nil)
+
+		// 拖出去又拖回原位，不算點一下
+		grab("move")
+		move(y + 2)
+		_, back := rowOf(d.activeHintIDs()[slices.Index(ids, "move")])
+		move(back)
+		drop("move", ids, nil)
+
+		// 一口氣拖到底，捲到「未顯示」就關閉；再拖回來排在「跳組」的位置
+		grab("read")
+		for range 20 {
+			move(d.h - 1)
+		}
+		ids = slices.DeleteFunc(ids, func(id string) bool { return id == "read" })
+		drop("read", ids, []string{"read"})
+		grab("read")
+		_, to := rowOf("group")
+		move(to)
+		shown := slices.Insert(slices.Clone(ids), slices.Index(ids, "group"), "read")
+		drop("read", shown, nil)
+
+		// 從「未顯示」拖到最後一項下面，就排在最後
+		d.saveHints(ids)
+		grab("read")
+		_, last := rowOf(ids[len(ids)-1])
+		move(last + 1)
+		drop("read", append(ids, "read"), nil)
+
+		// 一項都沒顯示也拖得上去；途中拖回「未顯示」再上去也一樣
+		d.saveHints([]string{})
+		d.scroll = 0
+		grab("find")
+		_, top := rowOf(allHintIDs()[0])
+		for _, to := range []int{top - 2, y, top - 2} {
+			move(to)
+		}
+		drop("find", []string{"find"}, slices.DeleteFunc(allHintIDs(), func(id string) bool { return id == "find" }))
 	}
 }
 
