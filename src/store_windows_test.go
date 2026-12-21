@@ -76,7 +76,7 @@ func TestWindowsHookCommand(t *testing.T) {
 	if spaced != `& "D:\My Tools\aise.exe" hook codex` {
 		t.Fatalf("codex spaced hook = %q", spaced)
 	}
-	if !(hookEntry{"command", spaced}).ours("codex") {
+	if !(hookEntry{"command", spaced}).ours() {
 		t.Fatalf("ours() missed PowerShell & hook: %q", spaced)
 	}
 	const bin = "C:\\R&D(arm)\\$tools`1\\aise.exe"
@@ -89,7 +89,7 @@ func TestWindowsHookCommand(t *testing.T) {
 		if got != want {
 			t.Errorf("%s hook = %q, want %q", tool, got, want)
 		}
-		if !(hookEntry{"command", got}).ours(tool) {
+		if tool == "codex" && !(hookEntry{"command", got}).ours() {
 			t.Errorf("ours() missed %q", got)
 		}
 	}

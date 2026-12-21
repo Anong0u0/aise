@@ -36,17 +36,18 @@ func removeSetup(home string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "%-7s %s  %s\n", tool, shortPath(path), note)
 	}
-	remove := func(tool string, names ...string) {
-		for _, dir := range hub.dirs[tool] {
-			for _, name := range names {
-				path := filepath.Join(dir, name)
-				removed, err := removeHook(path, tool)
-				report(tool, path, removed, err)
-			}
+	for _, dir := range hub.dirs["claude"] {
+		path := filepath.Join(dir, "skills", "aise")
+		removed, err := removePlugin("claude-plugin", path)
+		report("claude", path, removed, err)
+	}
+	for _, dir := range hub.dirs["codex"] {
+		for _, name := range []string{"hooks.json", "config.toml"} {
+			path := filepath.Join(dir, name)
+			removed, err := removeCodexHook(path)
+			report("codex", path, removed, err)
 		}
 	}
-	remove("claude", "settings.json")
-	remove("codex", "hooks.json", "config.toml")
 	for _, name := range []string{"aise", "aise-preinvocation"} {
 		path := filepath.Join(home, ".gemini/config/plugins", name)
 		removed, err := removePlugin("agy-plugins/"+name, path)
@@ -88,7 +89,7 @@ func removePlugin(src, dir string) (removed bool, err error) {
 	return removed, err
 }
 
-func removeHook(path, tool string) (removed bool, err error) {
+func removeCodexHook(path string) (removed bool, err error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -101,29 +102,29 @@ func removeHook(path, tool string) (removed bool, err error) {
 	if err == nil {
 		err = decode(b, &cfg)
 	}
-	command := cfg.command(tool)
+	command := cfg.command()
 	if err != nil || command == "" {
 		return false, err
 	}
 	b = cut(b, command)
-	if decode(b, &left) != nil || left.installed(tool) {
-		return false, fmt.Errorf(tr("沒有改，請自己刪掉執行 aise hook %s 的那一項", "left unchanged. Delete the entry that runs aise hook %s yourself"), tool)
+	if decode(b, &left) != nil || left.installed() {
+		return false, errors.New(tr("沒有改，請自己刪掉執行 aise hook codex 的那一項", "left unchanged. Delete the entry that runs aise hook codex yourself"))
 	}
 	return true, os.WriteFile(path, b, 0o600) // 直接寫，設定檔是連結的才不會變成另一份
 }
 
-func cutJSONHook(b []byte, command string) []byte {
-	if b = cutJSON(b, []string{"hooks", "UserPromptSubmit", "", "hooks", ""}, command); b == nil {
+func cutJSONHook(b []byte, _ string) []byte {
+	if b = cutJSON(b, []string{"hooks", "UserPromptSubmit", "", "hooks", ""}); b == nil {
 		return []byte("{}\n")
 	}
 	return b
 }
 
-// cutJSON 拿掉 b 裡 keys 指到、執行 command 的那一項，其餘的字原封不動；空字串是陣列的每一項。拿掉後變空的那幾層也不留，整個空了是 nil
-func cutJSON(b []byte, keys []string, command string) []byte {
+// cutJSON 拿掉 b 裡 keys 指到的 aise 那一項，其餘的字原封不動；空字串是陣列的每一項。拿掉後變空的那幾層也不留，整個空了是 nil
+func cutJSON(b []byte, keys []string) []byte {
 	if len(keys) == 0 {
 		var h hookEntry
-		if json.Unmarshal(b, &h) == nil && h.Command == command {
+		if json.Unmarshal(b, &h) == nil && h.ours() {
 			return nil
 		}
 		return b
@@ -149,7 +150,7 @@ func cutJSON(b []byte, keys []string, command string) []byte {
 		end = to
 		changed := []byte(old)
 		if key == keys[0] {
-			changed = cutJSON(old, keys[1:], command)
+			changed = cutJSON(old, keys[1:])
 		}
 		if changed == nil {
 			if len(keys) == 2 { // 這組 hook 只有 aise，整組拿掉
@@ -195,7 +196,7 @@ func cutTOMLHook(b []byte, command string) []byte {
 		} else if n.Kind == unstable.KeyValue && len(sections) > 0 {
 			s := &sections[len(sections)-1]
 			s.to = lineEnd(n.Raw.Offset + n.Raw.Length)
-			if s.key == event+".hooks" && slices.Equal(tomlKey(n), []string{"command"}) && (hookEntry{"command", string(n.Value().Data)}).ours("codex") {
+			if s.key == event+".hooks" && slices.Equal(tomlKey(n), []string{"command"}) && (hookEntry{"command", string(n.Value().Data)}).ours() {
 				s.ours = true
 			}
 		}

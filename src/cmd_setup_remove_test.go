@@ -14,7 +14,7 @@ func TestRemoveSetup(t *testing.T) {
 	e.fakeCLI("agy", "log")
 	at := func(p string) string { return filepath.Join(e.home, p) }
 	before := map[string]string{
-		".claude/settings.json":   "{\n  \"model\": \"opus\"\n}\n",
+		".claude/settings.json":   "{\"model\": \"opus\"}\n",
 		".codex/config.toml":      "model = \"x\"\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"mine\"\n",
 		".codex-json/hooks.json":  "{\n    \"hooks\": {\n        \"Stop\": [],\n        \"UserPromptSubmit\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"mine\"}]}\n        ]\n    },\n    \"env\": {\"A\": \"1\"}\n}\n",
 		".codex-work/config.toml": "model = \"x\"\n",
@@ -26,7 +26,7 @@ func TestRemoveSetup(t *testing.T) {
 		must(t, os.WriteFile(at(p), []byte(s), 0o644))
 	}
 	must(t, setupTools(e.home, &strings.Builder{}))
-	mine := at(".gemini/config/plugins/aise/mine.json")
+	mine := at(".claude-work/skills/aise/SKILL.md")
 	must(t, os.WriteFile(mine, []byte("mine"), 0o644))
 
 	var out strings.Builder
@@ -34,13 +34,13 @@ func TestRemoveSetup(t *testing.T) {
 	if n := strings.Count(out.String(), "移除了"); n != 10 { // claude 2、codex 3、agy 2、skill 3
 		t.Errorf("移除了 %d 項：\n%s", n, out.String())
 	}
-	before[".codex-work/hooks.json"], before[".claude-work/settings.json"] = "{}\n", "{}\n"
+	before[".codex-work/hooks.json"] = "{}\n"
 	for p, want := range before {
 		if got := readFile(t, at(p)); got != want {
 			t.Errorf("%s 沒有還原：\n%s", p, got)
 		}
 	}
-	for _, p := range []string{".claude/skills/aise-waiting", ".agents/skills/aise-waiting", ".gemini/config/plugins/aise/hooks.json", ".gemini/config/plugins/aise-preinvocation"} {
+	for _, p := range []string{".claude/skills/aise-waiting", ".agents/skills/aise-waiting", ".claude/skills/aise", ".claude-work/skills/aise/hooks", ".gemini/config/plugins/aise", ".gemini/config/plugins/aise-preinvocation"} {
 		if _, err := os.Stat(at(p)); !os.IsNotExist(err) {
 			t.Errorf("%s 還在", p)
 		}
@@ -56,7 +56,7 @@ func TestRemoveSetup(t *testing.T) {
 	}
 }
 
-func TestRemoveHook(t *testing.T) {
+func TestRemoveCodexHook(t *testing.T) {
 	const (
 		ours   = "[[hooks.UserPromptSubmit.hooks]]\nname = \"aise-name\"\ntype = \"command\"\ncommand = \"/opt/bin/aise hook codex\"\n"
 		first  = "[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\ntype = \"command\"\ncommand = \"first\"\n"
@@ -77,7 +77,7 @@ func TestRemoveHook(t *testing.T) {
 	} {
 		path := filepath.Join(t.TempDir(), tc.name)
 		must(t, os.WriteFile(path, []byte(tc.before), 0o644))
-		if removed, err := removeHook(path, "codex"); !removed || err != nil || readFile(t, path) != tc.after {
+		if removed, err := removeCodexHook(path); !removed || err != nil || readFile(t, path) != tc.after {
 			t.Errorf("移除 %v，%v：\n%s\n應為\n%s", removed, err, readFile(t, path), tc.after)
 		}
 	}
@@ -85,7 +85,7 @@ func TestRemoveHook(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	const custom = "hooks.UserPromptSubmit = [{hooks=[{type='command',command='aise hook codex'}]}]\n"
 	must(t, os.WriteFile(path, []byte(custom), 0o644))
-	if removed, err := removeHook(path, "codex"); removed || err == nil || readFile(t, path) != custom {
+	if removed, err := removeCodexHook(path); removed || err == nil || readFile(t, path) != custom {
 		t.Errorf("認不得的寫法應該不動並說明：%v，%v", removed, err)
 	}
 }

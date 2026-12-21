@@ -19,7 +19,7 @@ import (
 	"github.com/pelletier/go-toml/v2/unstable"
 )
 
-//go:embed agy-plugins skills
+//go:embed agy-plugins all:claude-plugin skills
 var plugins embed.FS
 
 // setupTools 替有裝的 claude、codex、agy 裝好命名用的 hook 和調整「在等你回」的 skill，每個帳號的資料夾都裝；裝過的不動
@@ -56,30 +56,29 @@ func setupTools(home string, out io.Writer) error {
 		changed, err := writePlugin("skills/aise-waiting", path, bin)
 		report("skill", path, changed, err, tr("裝好了，? 標不準時輸入 /aise-waiting 調整，codex 是 $aise-waiting", "installed. If the ? marks are off, run /aise-waiting, or $aise-waiting in codex"))
 	}
-	shared := false
-	for _, tool := range []string{"claude", "codex"} {
-		for _, dir := range hub.dirs[tool] {
-			if _, err := os.Stat(dir); err != nil {
-				continue
-			}
-			path, b, err := prepareHook(dir, tool, bin)
-			if err == nil && b != nil {
-				err = os.WriteFile(path, b, 0o600) // 直接寫，設定檔是連結的才不會變成另一份
-			}
-			done := tr("裝好了", "installed")
-			if tool == "codex" {
-				done = tr("裝好了，下次開 codex 時會請你檢查，選信任才有作用", "installed. Codex asks you to review it the next time it starts; trust it to turn it on")
-			}
-			report(tool, path, b != nil, err, done)
-			if tool == "claude" {
-				skill(dir)
-			} else {
-				shared = true
-			}
-			if path, days := filepath.Join(dir, "settings.json"), claudeKeeps(dir); tool == "claude" && days <= 30 {
-				fmt.Fprintf(out, tr("%-7s %s  claude 會刪掉 %d 天沒用的對話，有名字的也一樣。要留久一點就設 \"cleanupPeriodDays\": 365\n", "%-7s %s  claude deletes sessions unused for %d days, named ones too. To keep them longer, set \"cleanupPeriodDays\": 365\n"), "claude", shortPath(path), days)
-			}
+	for _, dir := range hub.dirs["claude"] {
+		if _, err := os.Stat(dir); err != nil {
+			continue
 		}
+		path := filepath.Join(dir, "skills", "aise") // 這裡的 plugin 會自動載入，不必改設定檔
+		changed, err := writePlugin("claude-plugin", path, bin)
+		report("claude", path, changed, err, tr("裝好了，重開 claude 後生效", "installed. Restart claude to turn it on"))
+		skill(dir)
+		if path, days := filepath.Join(dir, "settings.json"), claudeKeeps(dir); days <= 30 {
+			fmt.Fprintf(out, tr("%-7s %s  claude 會刪掉 %d 天沒用的對話，有名字的也一樣。要留久一點就設 \"cleanupPeriodDays\": 365\n", "%-7s %s  claude deletes sessions unused for %d days, named ones too. To keep them longer, set \"cleanupPeriodDays\": 365\n"), "claude", shortPath(path), days)
+		}
+	}
+	shared := false
+	for _, dir := range hub.dirs["codex"] {
+		if _, err := os.Stat(dir); err != nil {
+			continue
+		}
+		shared = true
+		path, b, err := prepareCodexHook(dir, bin)
+		if err == nil && b != nil {
+			err = os.WriteFile(path, b, 0o600) // 直接寫，設定檔是連結的才不會變成另一份
+		}
+		report("codex", path, b != nil, err, tr("裝好了，下次開 codex 時會請你檢查，選信任才有作用", "installed. Codex asks you to review it the next time it starts; trust it to turn it on"))
 	}
 	if _, err := exec.LookPath("agy"); err == nil {
 		shared = true
@@ -112,8 +111,10 @@ func writePlugin(src, dir, bin string) (changed bool, err error) {
 		return string(b)
 	}
 	fill := strings.NewReplacer(
+		`"aise hook claude"`, quote(hookCommand("claude", bin)),
 		`"aise hook agy"`, quote(hookCommand("agy", bin)),
-		`"command": "aise"`, `"command": `+quote(bin))
+		`"command": "aise"`, `"command": `+quote(bin),
+		`['aise',`, `[`+quote(bin)+`,`)
 	err = fs.WalkDir(plugins, src, func(p string, e fs.DirEntry, err error) error {
 		if err != nil || e.IsDir() {
 			return err
@@ -167,23 +168,23 @@ func hookCommand(tool, bin string) string {
 	return `"` + bin + `" hook ` + tool
 }
 
-// ours 是執行 aise hook 的那一項
-func (h hookEntry) ours(tool string) bool {
+// ours 是執行 aise hook codex 的那一項
+func (h hookEntry) ours() bool {
 	args := splitArgs(h.Command)
 	if len(args) > 0 && args[0] == "&" {
 		args = args[1:]
 	}
-	return h.Type == "command" && len(args) == 3 && args[1] == "hook" && args[2] == tool &&
+	return h.Type == "command" && len(args) == 3 && args[1] == "hook" && args[2] == "codex" &&
 		strings.TrimSuffix(strings.ToLower(filepath.Base(args[0])), ".exe") == "aise"
 }
 
-func (c hookConfig) installed(tool string) bool { return c.command(tool) != "" }
+func (c hookConfig) installed() bool { return c.command() != "" }
 
 // command 是裝好的那一項的指令，沒裝是空的
-func (c hookConfig) command(tool string) string {
+func (c hookConfig) command() string {
 	for _, group := range c.Hooks.UserPromptSubmit {
 		for _, h := range group.Hooks {
-			if h.ours(tool) {
+			if h.ours() {
 				return h.Command
 			}
 		}
@@ -191,12 +192,9 @@ func (c hookConfig) command(tool string) string {
 	return ""
 }
 
-// Codex 已經用 config.toml 設 hook 時就沿用，以免同時讀兩個檔。傳回 nil 表示不用寫。
-func prepareHook(dir, tool, bin string) (string, []byte, error) {
-	path := filepath.Join(dir, "settings.json")
-	if tool == "codex" {
-		path = filepath.Join(dir, "hooks.json")
-	}
+// prepareCodexHook 已經用 config.toml 設 hook 時就沿用，以免同時讀兩個檔。傳回 nil 表示不用寫。
+func prepareCodexHook(dir, bin string) (string, []byte, error) {
+	path := filepath.Join(dir, "hooks.json")
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		b, err = []byte("{}\n"), nil
@@ -205,35 +203,33 @@ func prepareHook(dir, tool, bin string) (string, []byte, error) {
 	if err == nil {
 		err = json.Unmarshal(b, &cfg)
 	}
-	if err != nil || cfg.installed(tool) {
+	if err != nil || cfg.installed() {
 		return path, nil, err
 	}
 	decode, add := json.Unmarshal, addJSONHook
-	if tool == "codex" {
-		config := filepath.Join(dir, "config.toml")
-		raw, err := os.ReadFile(config)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return config, nil, err
-		}
-		var events struct{ Hooks map[string]any }
-		if err := toml.Unmarshal(raw, &events); err != nil {
-			return config, nil, err
-		}
-		delete(events.Hooks, "state") // 信任紀錄也會寫在這裡，實際的指令可能全在 hooks.json
-		if len(events.Hooks) != 0 {
-			var other hookConfig
-			if err := toml.Unmarshal(raw, &other); err != nil || other.installed(tool) {
-				return config, nil, err
-			}
-			path, b, decode, add = config, raw, toml.Unmarshal, addTOMLHook
-		}
+	config := filepath.Join(dir, "config.toml")
+	raw, err := os.ReadFile(config)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return config, nil, err
 	}
-	b, err = add(b, hookCommand(tool, bin))
+	var events struct{ Hooks map[string]any }
+	if err := toml.Unmarshal(raw, &events); err != nil {
+		return config, nil, err
+	}
+	delete(events.Hooks, "state") // 信任紀錄也會寫在這裡，實際的指令可能全在 hooks.json
+	if len(events.Hooks) != 0 {
+		var other hookConfig
+		if err := toml.Unmarshal(raw, &other); err != nil || other.installed() {
+			return config, nil, err
+		}
+		path, b, decode, add = config, raw, toml.Unmarshal, addTOMLHook
+	}
+	b, err = add(b, hookCommand("codex", bin))
 	var check hookConfig
 	if err == nil {
 		err = decode(b, &check)
 	}
-	if err == nil && !check.installed(tool) {
+	if err == nil && !check.installed() {
 		err = errors.New(tr("找不到新增的 hook，沒有改", "new hook not found, left unchanged"))
 	}
 	return path, b, err

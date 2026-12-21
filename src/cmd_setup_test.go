@@ -29,12 +29,15 @@ func TestSetup(t *testing.T) {
 		must(t, os.MkdirAll(filepath.Dir(at(p)), 0o755))
 		must(t, os.WriteFile(at(p), []byte(s), 0o644))
 	}
-	const before = "{\n    \"model\": \"opus\",\n    \"hooks\": {\n        \"Stop\": [],\n        \"UserPromptSubmit\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"mine\"}]}\n        ]\n    },\n    \"env\": {\"A\": \"1\"}\n}\n"
-	write(".claude/settings.json", before)
+	const settings = "{\"model\": \"opus\"}\n"
+	write(".claude/settings.json", settings)
 	must(t, os.MkdirAll(at(".claude-work/projects"), 0o755)) // 還沒有設定檔的帳號
 	write(".codex/config.toml", "model = \"x\"\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"mine\"\n")
 	must(t, os.MkdirAll(at(".codex-work/sessions"), 0o755))
 	write(".codex-work/config.toml", "model = \"x\"\n")
+	const before = "{\n    \"hooks\": {\n        \"Stop\": [],\n        \"UserPromptSubmit\": [\n            {\"hooks\": [{\"type\": \"command\", \"command\": \"mine\"}]}\n        ]\n    },\n    \"env\": {\"A\": \"1\"}\n}\n"
+	must(t, os.MkdirAll(at(".codex-json/sessions"), 0o755))
+	write(".codex-json/hooks.json", before)
 
 	var out1 strings.Builder
 	must(t, setupTools(e.home, &out1))
@@ -59,28 +62,37 @@ func TestSetup(t *testing.T) {
 		return strings.Join(out, ",")
 	}
 	for p, want := range map[string]string{
-		".claude/settings.json":      "command:mine,command:" + hookCmd("claude"),
-		".claude-work/settings.json": "command:" + hookCmd("claude"),
-		".codex-work/hooks.json":     "command:" + hookCmd("codex"),
+		".claude/skills/aise/hooks/hooks.json":      "command:" + hookCmd("claude"),
+		".claude-work/skills/aise/hooks/hooks.json": "command:" + hookCmd("claude"),
+		".codex-json/hooks.json":                    "command:mine,command:" + hookCmd("codex"),
+		".codex-work/hooks.json":                    "command:" + hookCmd("codex"),
 	} {
 		if got := commands(p); got != want {
 			t.Errorf("%s：%s", p, got)
 		}
 	}
 	head, rest, _ := strings.Cut(before, "\n        ]")
-	if got := readFile(t, at(".claude/settings.json")); !strings.HasPrefix(got, head+",\n            {\n") || !strings.HasSuffix(got, "\n        ]"+rest) {
+	if got := readFile(t, at(".codex-json/hooks.json")); !strings.HasPrefix(got, head+",\n            {\n") || !strings.HasSuffix(got, "\n        ]"+rest) {
 		t.Errorf("動到原本的內容：\n%s", got)
+	}
+	if got := readFile(t, at(".claude/settings.json")); got != settings {
+		t.Errorf("不該動 claude 的設定檔：%s", got)
+	}
+	binJSON, err := json.Marshal(hookBin)
+	must(t, err)
+	if js := readFile(t, at(".claude/skills/aise/hooks/register.js")); !strings.Contains(js, "run(["+string(binJSON)+", 'hook', 'claude']") {
+		t.Errorf("mod 沒有呼叫 %s：\n%s", binJSON, js)
 	}
 	var tomlCfg hookConfig
 	must(t, toml.Unmarshal([]byte(readFile(t, at(".codex/config.toml"))), &tomlCfg))
-	if !tomlCfg.installed("codex") || !strings.HasPrefix(readFile(t, at(".codex/config.toml")), "model") {
+	if !tomlCfg.installed() || !strings.HasPrefix(readFile(t, at(".codex/config.toml")), "model") {
 		t.Errorf("config.toml：\n%s", readFile(t, at(".codex/config.toml")))
 	}
 	if _, err := os.Stat(at(".codex/hooks.json")); err == nil {
 		t.Error("codex 兩種設定檔都寫了")
 	}
 	if runtime.GOOS != "windows" {
-		for _, p := range []string{".claude-work/settings.json", ".codex-work/hooks.json"} {
+		for _, p := range []string{".codex-work/hooks.json"} {
 			st, err := os.Stat(at(p))
 			must(t, err)
 			if st.Mode().Perm() != 0o600 {
@@ -88,7 +100,12 @@ func TestSetup(t *testing.T) {
 			}
 		}
 	}
-	files := []string{".claude/settings.json", ".claude-work/settings.json", ".codex/config.toml", ".codex-work/hooks.json"}
+	files := []string{".codex/config.toml", ".codex-json/hooks.json", ".codex-work/hooks.json"}
+	for _, dir := range []string{".claude", ".claude-work"} {
+		for _, p := range []string{".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/register.js"} {
+			files = append(files, dir+"/skills/aise/"+p)
+		}
+	}
 	for _, dir := range []string{".claude", ".claude-work", ".agents"} {
 		files = append(files, dir+"/skills/aise-waiting/SKILL.md", dir+"/skills/aise-waiting/agents/openai.yaml")
 	}
@@ -125,8 +142,8 @@ func TestSetup(t *testing.T) {
 		}
 	}
 
-	write(".claude/settings.json", `{"hooks": []}`)
-	if err := setupTools(e.home, &strings.Builder{}); err == nil || readFile(t, at(".claude/settings.json")) != `{"hooks": []}` {
+	write(".codex-json/hooks.json", `{"hooks": []}`)
+	if err := setupTools(e.home, &strings.Builder{}); err == nil || readFile(t, at(".codex-json/hooks.json")) != `{"hooks": []}` {
 		t.Errorf("格式不對的設定檔應該不動：%v", err)
 	}
 
@@ -149,8 +166,6 @@ func TestHookConfig(t *testing.T) {
 		hookBin = shortWinPath(hookBin)
 	}
 	hookCmd := func(tool string) string { return hookCommand(tool, hookBin) }
-	claude := filepath.Join(e.home, ".claude/settings.json")
-	writeJSONL(t, claude, "  {}")
 	dir := filepath.Join(e.home, ".codex")
 	must(t, os.MkdirAll(dir, 0o755))
 	path := filepath.Join(dir, "config.toml")
@@ -200,9 +215,6 @@ func TestHookConfig(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "hooks.json")); !os.IsNotExist(err) {
 		t.Error("已有 TOML hook 不應另建 hooks.json")
 	}
-	if b := readFile(t, claude); !json.Valid([]byte(b)) || !strings.Contains(b, "hook claude") {
-		t.Errorf("空物件前有空白：%q", b)
-	}
 	for _, before := range []string{
 		"[[hooks.UserPromptSubmit]]\n[[hooks.UserPromptSubmit.hooks]]\ntype='command'\ncommand='/opt/bin/aise hook codex'\n",
 		"[hooks]\nUserPromptSubmit = [",
@@ -215,10 +227,11 @@ func TestHookConfig(t *testing.T) {
 	}
 	const state = "[hooks.state]\n"
 	must(t, os.WriteFile(path, []byte(state), 0o644))
-	install()
 	jsonPath := filepath.Join(dir, "hooks.json")
-	if readFile(t, path) != state || !strings.Contains(readFile(t, jsonPath), "hook codex") {
-		t.Fatal("只有信任紀錄時應安裝到 hooks.json")
+	writeJSONL(t, jsonPath, "  {}")
+	install()
+	if b := readFile(t, jsonPath); readFile(t, path) != state || !json.Valid([]byte(b)) || !strings.Contains(b, "hook codex") {
+		t.Fatalf("只有信任紀錄時應安裝到 hooks.json，開頭有空白也要能加：%q", b)
 	}
 	must(t, os.WriteFile(path, []byte(stop), 0o644))
 	install()

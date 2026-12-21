@@ -1,0 +1,6 @@
+{
+  "modules": ["./register.js"],
+  "hooks": {
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "aise hook claude", "timeout": 5 }] }]
+  }
+}
