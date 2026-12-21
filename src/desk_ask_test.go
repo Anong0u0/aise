@@ -548,6 +548,37 @@ func TestDefaultHints(t *testing.T) {
 	}
 }
 
+// 列的是哪些對話要看得出來，不然會以為沒列的不存在
+func TestScopeShown(t *testing.T) {
+	d := fakeDesk(t, 100, 3)
+	d.resize(80, 30)
+	for _, tc := range []struct {
+		keys []string
+		want string
+	}{
+		{[]string{"tab"}, "作息圖  含未命名  100 段"},
+		{[]string{"tab", "/", "名字", "enter"}, "搜尋結果  含未命名  1/100 "},
+	} {
+		if press(d, tc.keys...); !strings.Contains(screen(d), tc.want) {
+			t.Errorf("%v 沒寫「%s」：\n%s", tc.keys, tc.want, screen(d))
+		}
+	}
+}
+
+func TestBackToListNote(t *testing.T) {
+	e := newEnv(t)
+	e.claude("one", "cli")
+	d := newDesk(e.hub)
+	press(d, "u")
+	for _, name := range []string{"", "有名字"} {
+		must(t, e.hub.SetName("claude:one", name))
+		d.Update(resumedMsg{key: "claude:one"})
+		if d.cur == nil || strings.Contains(d.note, "可以命名這一段") != (name == "") {
+			t.Errorf("名字=%q，回來後寫 %q", name, d.note)
+		}
+	}
+}
+
 // 底列提示用拖的排：拖到哪一列就排到哪裡，跨過「未顯示」是開關
 func TestHintDrag(t *testing.T) {
 	for _, size := range []struct {

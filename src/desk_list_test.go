@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -380,6 +381,26 @@ func TestFoldProjectPaths(t *testing.T) {
 	check(3, names)
 	if d.legacyFolds["backend"] || !d.legacyFolds["other"] {
 		t.Fatal(d.legacyFolds)
+	}
+}
+
+// 有大專案時沒有捲軸，上面捲掉的要從組名看得出來
+func TestPinnedGroupRange(t *testing.T) {
+	d := fakeDesk(t, 60, 3)
+	d.byProj = true
+	for i, c := range d.convos {
+		c.proj = "大" + string(rune('A'+i%4))
+		if i < 6 {
+			c.proj = "小"
+		}
+		c.s.Cwd = "/home/x/" + c.proj
+	}
+	d.regroup()
+	d.resize(120, 30)
+	d.list = listView{top: 2, loose: true, around: d.cur.s.Key()}
+	s := screen(d)
+	if got := regexp.MustCompile(`\d+–\d+ / \d+`).FindAllString(s, -1); !slices.Equal(got, []string{"3–6 / 6", "1–6 / 14", "1–6 / 14"}) {
+		t.Errorf("組名寫的範圍和看得到的不符 %v：\n%s", got, s)
 	}
 }
 

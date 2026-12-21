@@ -120,13 +120,17 @@ func (d *desk) paintChart(f *frame) {
 			}
 		}
 	}
-	title := line{{text: tr("作息圖", "Timeline"), ink: inkTitle, bold: true}, {text: lead, ink: inkDim}}
+	title := line{{text: tr("作息圖", "Timeline"), ink: inkTitle, bold: true}}
 	if d.query != "" {
 		title[0].text = d.searched()
 		if len(d.found) == 0 {
 			title[0].text += tr("，沒有符合的，先列全部", ", no match, showing all")
 		}
 	}
+	if !d.alone {
+		title = append(title, run{text: "  "}, d.scopeLabel())
+	}
+	title = append(title, run{text: lead, ink: inkDim})
 	span := d.dayName(last)
 	if days > 1 {
 		span = dateOf(first).Format("01/02") + tr(" 到 ", " to ") + span

@@ -33,7 +33,7 @@ func (d *desk) paintSky(hour float64) {
 	}
 	x0 := math.RoundToEven(gutter * k)
 	s.paint(d.w, s.rows, axis{x0, float64(d.w) - x0}, hour, t)
-	if d.cur != nil && s.rows == 8 {
+	if d.hasSelection() && s.rows == 8 {
 		old := headline{}
 		if d.was != nil {
 			old = d.headline(d.was.name)
@@ -143,11 +143,11 @@ func (d *desk) paintSkyText() {
 		}
 		put(bottom, at, fmt.Sprint(h), hex("e2e5f3"), false, tick)
 	}
-	if d.cur != nil && s.rows < 8 {
+	if d.hasSelection() && s.rows < 8 {
 		title := trim(d.title(), d.w-2*pad)
 		put(1, (d.w-cells(title))/2, title, whiteColor, true, plain)
 	}
-	if d.cur != nil || d.showingNow() {
+	if d.hasSelection() || d.showingNow() {
 		at := d.skyTime()
 		name, lit, since := d.dayName(dayOf(at)), []*convo{d.cur}, d.movedAt
 		if d.showingNow() { // 今天每一段說過的都點上去

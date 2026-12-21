@@ -159,12 +159,12 @@ func (d *desk) handle(msg tea.Msg) tea.Cmd {
 	case leaveMsg:
 		return tea.ExecProcess(msg.cmd, msg.back)
 	case resumedMsg:
-		d.leaving, d.blurred, d.focus, d.list = false, false, onList, listView{}
+		d.leaving, d.blurred, d.focus, d.list, d.note = false, false, onList, listView{}, ""
 		d.reload(d.scope(), msg.key)
 		d.startSweep()
-		d.touched, d.note = d.last, tr("已回到清單", "Back to the list")
-		if d.cur != nil && d.cur.s.Key() == msg.key {
-			d.note += fmt.Sprintf(tr("，按 %s 可以命名這一段", ", press %s to name this session"), d.label("n"))
+		d.touched = d.last
+		if d.cur != nil && d.cur.s.Key() == msg.key && !d.cur.named {
+			d.note = fmt.Sprintf(tr("已回到清單，按 %s 可以命名這一段", "Back to the list, press %s to name this session"), d.label("n"))
 		}
 		if msg.err != nil {
 			d.note = fmt.Sprintf(tr("接續結束（%v）", "Session ended (%v)"), msg.err)

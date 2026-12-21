@@ -174,8 +174,8 @@ func TestDesk(t *testing.T) {
 	press(d, "a", "/", "找得到")
 	expect("找說過的話", b, b)
 	press(d, "X")
-	if s := screen(d); !strings.Contains(s, "沒有符合的對話") {
-		t.Fatal("找不到時沒有說明")
+	if s := screen(d); !strings.Contains(s, "沒有符合的對話") || !strings.Contains(s, "Enter 不再打字，然後按下面的鍵") || strings.Contains(s, "ID "+b) {
+		t.Fatalf("找不到時沒有說明，或右邊還留著上一段：\n%s", s)
 	}
 	if press(d, "enter", "enter", "D", "n"); d.mode != atList {
 		t.Fatal("清單沒有東西時還能接續、刪除、命名")

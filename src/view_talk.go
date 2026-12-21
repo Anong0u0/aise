@@ -320,7 +320,7 @@ func (d *desk) paintText(f *frame, col column, x, w int, k float64) {
 }
 
 func (d *desk) paintTalk(f *frame, x, w int) {
-	if d.cur == nil {
+	if !d.hasSelection() {
 		d.paintHead(f, 0, x, w, 1, nil, false)
 		d.paintLines(f, x, w, 1, nil)
 		return
@@ -330,7 +330,7 @@ func (d *desk) paintTalk(f *frame, x, w int) {
 }
 
 func (d *desk) paintPast(f *frame, x int) {
-	if d.cur == nil {
+	if !d.hasSelection() {
 		d.paintHead(f, 0, x, f.past, .8, nil, false)
 		d.paintLines(f, x, f.past, .8, nil)
 		return

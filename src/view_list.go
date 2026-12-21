@@ -125,7 +125,7 @@ func (d *desk) entries() []entry {
 			shown = nil
 		} else if head.windowed = len(shown) > most; head.windowed {
 			from := max(0, min(slices.Index(shown, around)-most/2, len(shown)-most))
-			head.count, shown = fmt.Sprintf("%d–%d / %d", from+1, from+most, len(shown)), shown[from:from+most]
+			shown = shown[from : from+most]
 		}
 		out = append(out, head)
 		if g.folded && size == 2 {
@@ -320,21 +320,8 @@ func (d *desk) heading(width int) line {
 	if d.only != "" {
 		out = append(out, run{text: "  "}, run{text: d.only, ink: inkTool, color: lookOf(d.only).ink, bold: true, key: "t"})
 	}
-	if d.searching() {
-		label := run{text: tr("含未命名", "+ unnamed"), ink: inkDim, key: cycleScope}
-		switch d.scope() {
-		case namedSessions:
-			label.text = tr("只看命名", "named only")
-		case browseSessions:
-			label.text = tr("含自動化", "+ automated")
-		}
-		out = append(out, run{text: "  "}, label)
-	} else if d.unnamed {
-		label := run{text: tr("含未命名", "+ unnamed"), ink: inkDim, key: "u"}
-		if d.auto {
-			label.text, label.key = tr("含自動化", "+ automated"), "a"
-		}
-		out = append(out, run{text: "  "}, label)
+	if d.searching() || d.unnamed {
+		out = append(out, run{text: "  "}, d.scopeLabel())
 	}
 	at := fmt.Sprintf("  %d/%d ", slices.Index(d.order(), d.cur)+1, len(d.found))
 	for len(out) > 1 && out.cells()+cells(at) > width {
@@ -343,10 +330,27 @@ func (d *desk) heading(width int) line {
 	return append(out, run{text: at, ink: inkDim})
 }
 
+func (d *desk) scopeLabel() run {
+	label := run{text: tr("含未命名", "+ unnamed"), ink: inkDim, key: "u"}
+	switch d.scope() {
+	case namedSessions:
+		label.text = tr("只看命名", "named only")
+	case browseSessions:
+		label.text, label.key = tr("含自動化", "+ automated"), "a"
+	}
+	if d.searching() {
+		label.key = cycleScope
+	}
+	return label
+}
+
 func (d *desk) paintList(f *frame) {
 	w := f.list - 2*pad
-	head := d.heading(w - 8)
-	d.paintHead(f, findRows, 0, f.list, .8, append(head, run{text: strings.Repeat("─", max(0, w-head.cells()-7)), ink: inkRule}, run{text: tr("   最後", "   last"), ink: inkFaint}), false)
+	head, last := d.heading(w), tr("   最後", "   last")
+	if head.cells()+cells(last) > w { // 寧可少了欄名，也要看得到現在列的是哪些
+		last = ""
+	}
+	d.paintHead(f, findRows, 0, f.list, .8, append(head, run{text: strings.Repeat("─", max(0, w-head.cells()-cells(last))), ink: inkRule}, run{text: last, ink: inkFaint}), false)
 	d.paintFind(f)
 
 	all, rows, base := d.listEntries(), d.listRows(), d.listTop()
@@ -367,6 +371,11 @@ func (d *desk) paintList(f *frame) {
 				es[1] = entry{}
 			}
 		}
+	}
+	windowed := slices.ContainsFunc(all, isWindowed)
+	if windowed {
+		es = slices.Clone(es)
+		countSeen(es)
 	}
 	var nothing []line
 	if len(all) == 0 {
@@ -432,11 +441,35 @@ func (d *desk) paintList(f *frame) {
 			d.beats = append(d.beats, beat{row, pad, bg})
 		}
 	}
-	if !slices.ContainsFunc(all, isWindowed) { // 大專案收成窗口時，位置不準
+	if !windowed { // 大專案收成窗口時，位置不準
 		d.paintScroll(f, f.list-1, &scrollbar{y: base, rows: rows, all: len(all), top: top, to: func(top int) {
 			d.pin()
 			d.list.top = top
 		}})
+	}
+}
+
+// countSeen 在沒有捲軸時，把沒全部看到的組寫成看到第幾段到第幾段
+func countSeen(es []entry) {
+	for i, e := range es {
+		if e.group == nil {
+			continue
+		}
+		first, n := 0, 0
+		for _, below := range es[i+1:] {
+			if below.group != nil {
+				break
+			}
+			if below.c != nil {
+				if n == 0 {
+					first = slices.Index(e.group.convos, below.c) + 1
+				}
+				n++
+			}
+		}
+		if n > 0 && n < len(e.group.convos) {
+			es[i].count = fmt.Sprintf("%d–%d / %d", first, first+n-1, len(e.group.convos))
+		}
 	}
 }
 
@@ -459,9 +492,12 @@ func (d *desk) nothing(w int) []line {
 	}
 	out = append(out, nil)
 	add := func(key, what string) {
-		out = append(out, line{{text: padRight(d.label(key), 5), ink: inkMain, bold: true, key: pressOf(key)}, {text: what, ink: inkDim, key: pressOf(key)}})
+		out = append(out, line{{text: padRight(d.label(key), 6), ink: inkMain, bold: true, key: pressOf(key)}, {text: what, ink: inkDim, key: pressOf(key)}})
 	}
 	if d.searching() {
+		if d.mode == finding && (d.scope() < browseSessions || d.only != "") {
+			add("Enter", tr("不再打字，然後按下面的鍵", "stop typing first"))
+		}
 		if d.scope() == namedSessions {
 			add("u", tr("連沒命名的一起找", "search unnamed sessions too"))
 		}

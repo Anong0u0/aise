@@ -170,7 +170,7 @@ func TestCore(t *testing.T) {
 	s.waitScreen("CHILD_READY", "")
 	s.checkIdle("接續中")
 	s.sendKey("Enter")
-	s.waitScreen("已回到清單", "")
+	s.waitAll([]string{"Enter 接續", "進度 二號"}, []string{"CHILD_READY", "已回到清單"})
 
 	s.sendText("/舊專案")
 	s.waitAll([]string{"/ 舊專案", "搜尋結果  含未命名  1/1"}, nil)

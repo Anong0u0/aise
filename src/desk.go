@@ -974,7 +974,7 @@ func (d *desk) focusOn(c column) {
 	if c == onPast && past == 0 {
 		c = onTalk
 	}
-	if c == d.focus || d.cur == nil {
+	if c == d.focus || d.cur == nil || c != onList && !d.hasSelection() {
 		return
 	}
 	d.tops[c].peek = false
