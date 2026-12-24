@@ -53,6 +53,11 @@ func removeSetup(home string, out io.Writer) error {
 		removed, err := removePlugin("agy-plugins/"+name, path)
 		report("agy", path, removed, err)
 	}
+	for _, name := range []string{"pi", "omp"} {
+		path := extensionPath(home, name)
+		removed, err := removePlugin(name+"-extension", path)
+		report(name, path, removed, err)
+	}
 	for _, dir := range append(slices.Clone(hub.dirs["claude"]), filepath.Join(home, ".agents")) {
 		path := filepath.Join(dir, "skills", "aise-waiting")
 		removed, err := removePlugin("skills/aise-waiting", path)

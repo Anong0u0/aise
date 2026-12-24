@@ -1,6 +1,6 @@
 # aise - AI Session
 
-替 AI CLI 的對話命名，之後從清單直接接續。支援 Claude Code、Codex、Antigravity CLI 等 10 種工具。
+替 AI CLI 的對話命名，之後從清單直接接續。支援 Claude Code、Codex、Antigravity CLI 等 11 種工具。
 
 [English](README.md)
 
@@ -43,8 +43,8 @@ aise setup
 之後在對話裡輸入 `aise 名稱`。只輸入 `aise` 會顯示目前的名稱和對話 ID。
 
 - Codex 啟動時若詢問新的 hook，選擇信任。
-- Claude Code 和 Codex 的命名指令不會送給模型，Antigravity CLI 的可能會。名稱要保密時，改在 aise 裡按 `n` 命名。
-- Claude Code 用 `/rename` 取的名稱也會列出，aise 裡取的優先。
+- Claude Code、Codex、Pi 和 Oh My Pi 的命名指令不會送給模型，Antigravity CLI 的可能會。名稱要保密時，改在 aise 裡按 `n` 命名。
+- Claude Code 用 `/rename`、Pi 用 `/name` 取的名稱也會列出，aise 裡取的優先。
 
 ### 在 aise 裡操作
 
@@ -69,14 +69,14 @@ Claude Code 預設會刪除 30 天沒用的對話，命名過的也會刪。要�
 
 ### 調整 `?` 標記
 
-等你回答的對話會標 `?`。標得不準時，執行過 `aise setup` 後，在 Claude Code、Antigravity CLI 輸入 `/aise-waiting`，在 Codex 輸入 `$aise-waiting`。它會看最近的對話怎麼結尾，提出規則給你確認。
+等你回答的對話會標 `?`。標得不準時，執行過 `aise setup` 後，在 Claude Code、Antigravity CLI 輸入 `/aise-waiting`，在 Codex 輸入 `$aise-waiting`，在 Pi、Oh My Pi 輸入 `/skill:aise-waiting`。它會看最近的對話怎麼結尾，提出規則給你確認。
 
 ## 支援工具
 
 | | 在對話裡命名 | 在 aise 命名、接續 | 看內容、搜尋內容、標 `?` |
 |---|:---:|:---:|:---:|
-| Claude Code、Codex、Antigravity CLI | ✓ | ✓ | ✓ |
-| Copilot CLI、Qwen Code、Oh My Pi | | ✓ | ✓ |
+| Claude Code、Codex、Antigravity CLI、Pi、Oh My Pi | ✓ | ✓ | ✓ |
+| Copilot CLI、Qwen Code | | ✓ | ✓ |
 | OpenCode、Goose、Grok、Vibe | | ✓ | |
 
 ## 移除

@@ -182,6 +182,29 @@ func TestACPAppears(t *testing.T) {
 	}
 }
 
+// 在工具裡剛命名的對話，沒開過畫面 aise list 也列得出來；對話已刪的不會每次都問
+func TestListAsksForNamed(t *testing.T) {
+	e := newEnv(t)
+	e.fakeACP("copilot", "  --acp  start ACP server")
+	list := func() int {
+		e.hub.load(exportSessions, true)
+		return len(e.hub.Sessions)
+	}
+	if n := list(); n != 0 {
+		t.Fatalf("沒有命名過也去問：%d", n)
+	}
+	must(t, e.hub.SetName("copilot:s1", "甲"))
+	if n := list(); n != 3 {
+		t.Fatalf("剛命名的沒列出來：%d", n)
+	}
+	must(t, e.hub.SetName("copilot:gone", "乙"))
+	list()
+	must(t, os.Remove(e.fakeCLI("copilot", "acp"))) // 再問就會發現沒裝，清單會變空
+	if n := list(); n != 3 {
+		t.Errorf("又問了一次：%d", n)
+	}
+}
+
 func TestACPValidationImposterAndNamedVisibility(t *testing.T) {
 	e := newEnv(t)
 	for _, bad := range []string{"../evil", "/tmp/evil", `C:\bin\evil.exe`, "a:b", "."} {

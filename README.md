@@ -1,6 +1,6 @@
 # aise - AI Session
 
-Name your AI CLI sessions and resume them from a list. Works with Claude Code, Codex, Antigravity CLI and 7 other tools.
+Name your AI CLI sessions and resume them from a list. Works with Claude Code, Codex, Antigravity CLI and 8 other tools.
 
 [繁體中文](README.zh-TW.md)
 
@@ -43,8 +43,8 @@ aise setup
 Then type `aise <name>` in a session. `aise` alone shows the current name and session ID.
 
 - If Codex asks about a new hook at startup, trust it.
-- In Claude Code and Codex the naming command is not sent to the model. In Antigravity CLI it may be, so set private names with `n` in aise.
-- Names set with `/rename` in Claude Code are listed too. Names set in aise take precedence.
+- In Claude Code, Codex, Pi and Oh My Pi the naming command is not sent to the model. In Antigravity CLI it may be, so set private names with `n` in aise.
+- Names set with `/rename` in Claude Code or `/name` in Pi are listed too. Names set in aise take precedence.
 
 ### In aise
 
@@ -69,14 +69,14 @@ Claude Code deletes sessions unused for 30 days by default, including named ones
 
 ### Adjust the `?` mark
 
-Sessions waiting for your answer are marked `?`. If it gets them wrong, run `aise setup` once, then `/aise-waiting` in Claude Code or Antigravity CLI, or `$aise-waiting` in Codex. It reads how your recent sessions ended and suggests rules for you to approve.
+Sessions waiting for your answer are marked `?`. If it gets them wrong, run `aise setup` once, then `/aise-waiting` in Claude Code or Antigravity CLI, `$aise-waiting` in Codex, or `/skill:aise-waiting` in Pi and Oh My Pi. It reads how your recent sessions ended and suggests rules for you to approve.
 
 ## Supported tools
 
 | | Name from inside the session | Name in aise and resume | Read, search messages, `?` |
 |---|:---:|:---:|:---:|
-| Claude Code, Codex, Antigravity CLI | ✓ | ✓ | ✓ |
-| Copilot CLI, Qwen Code, Oh My Pi | | ✓ | ✓ |
+| Claude Code, Codex, Antigravity CLI, Pi, Oh My Pi | ✓ | ✓ | ✓ |
+| Copilot CLI, Qwen Code | | ✓ | ✓ |
 | OpenCode, Goose, Grok, Vibe | | ✓ | |
 
 ## Uninstall

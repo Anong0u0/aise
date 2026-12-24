@@ -40,7 +40,7 @@ func TestPromptPrefix(t *testing.T) {
 }
 
 func TestIsHookTool(t *testing.T) {
-	for _, tool := range []string{"claude", "codex", "agy"} {
+	for _, tool := range []string{"claude", "codex", "agy", "pi", "omp"} {
 		if !IsHookTool(tool) {
 			t.Errorf("%q should be a hook tool", tool)
 		}

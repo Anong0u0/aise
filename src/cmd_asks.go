@@ -23,6 +23,7 @@ func asks(home, file string, out io.Writer) error {
 	if hub.err != nil {
 		return hub.err
 	}
+	hub.load(exportSessions, true) // 畫面靠背景查詢補上新對話，這裡沒有
 	d := newDesk(hub)
 	d.only = ""
 	d.unnamed = true

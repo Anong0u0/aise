@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// tool 是一家 CLI，名字就是它的指令。claude、codex、agy 各有專屬的讀法，其他的走 ACP
+// tool 是一家 CLI，名字就是它的指令。claude、codex、agy 各有專屬的讀法，其他的走 ACP(pi 是翻檔案)
 type tool interface {
 	name() string
 	sessions(sel selection, refresh bool) ([]Session, error) // 出錯時仍給讀得到的
@@ -91,7 +91,7 @@ type look struct {
 
 var looks = map[string]look{
 	"claude": {"C", hex("ffaf00")}, "codex": {"X", hex("e07fe0")}, "agy": {"A", hex("6ea8fe")},
-	"omp": {"O", hex("5ad1c8")}, "copilot": {"P", hex("a8d86a")}, "opencode": {"E", hex("f2e06b")}, "qwen": {"Q", hex("a99cff")},
+	"omp": {"O", hex("5ad1c8")}, "pi": {"I", hex("ff9a8b")}, "copilot": {"P", hex("a8d86a")}, "opencode": {"E", hex("f2e06b")}, "qwen": {"Q", hex("a99cff")},
 	"goose": {"G", hex("d9c7a8")},
 }
 

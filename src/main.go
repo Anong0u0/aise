@@ -16,13 +16,14 @@ import (
 )
 
 func usage() string {
-	return tr(`aise                  AI 對話一覽：claude、codex、agy，和有裝的 omp、copilot、opencode、qwen、
-                      goose、grok、vibe。Enter 接續、n 命名、i 複製 ID、? 看全部按鍵
+	return tr(`aise                  AI 對話一覽：claude、codex、agy，和有裝的 pi、omp、copilot、opencode、
+                      qwen、goose、grok、vibe。Enter 接續、n 命名、i 複製 ID、? 看全部按鍵
 aise list             以 TSV 列出(工具、id、更新時間、執行中、自訂名、標題、目錄)，含自動化 session
 aise add <工具> [參數]  加別的工具，要支援 ACP 才行。參數是啟動 ACP 用的，不寫就自己從 --help 找
 aise remove <工具>    不再列出這個工具，用 aise add 加回來
-aise setup            在 claude、codex、agy 裝 hook，打 "aise 名字" 命名，打 "aise" 查 ID
-                      也裝 skill，打 /aise-waiting 調整「在等你回」的規則，codex 是 $aise-waiting
+aise setup            在 claude、codex、agy、pi、omp 裝 hook，打 "aise 名字" 命名，打 "aise" 查 ID
+                      也裝 skill，打 /aise-waiting 調整「在等你回」的規則，codex 是 $aise-waiting，
+                      pi 和 omp 是 /skill:aise-waiting
                       agy 命名句可能送給模型，要保密請在 aise 按 n
 aise setup --remove   移除上面裝的，刪掉 aise 前先執行
 aise asks [規則檔]    列出對話的結尾，或拿它們試一份「在等你回」的規則
@@ -39,13 +40,14 @@ aise --version        版本
   "hints": ["find", "name", "quit"]        底列要顯示的提示與順序，[] 是全部隱藏
   "ask": {"days": 14, "add": [], "ignore": []}  「在等你回」的天數（0 不限）與本機 RE2 規則
 folders 和自訂規則請直接改設定檔，其餘項目在 aise 裡按 , 就能改`,
-		`aise                     AI sessions at a glance: claude, codex, agy, plus omp, copilot, opencode, qwen,
-                         goose, grok and vibe when installed. Enter resumes, n names, i copies the ID, ? shows all keys
+		`aise                     AI sessions at a glance: claude, codex, agy, plus pi, omp, copilot, opencode,
+                         qwen, goose, grok and vibe when installed. Enter resumes, n names, i copies the ID, ? shows all keys
 aise list                print as TSV (tool, id, updated, running, name, title, folder), automated sessions included
 aise add <tool> [args]   add another tool that supports ACP; args start it in ACP mode, found from --help if omitted
 aise remove <tool>       stop listing a tool; aise add brings it back
-aise setup               install hooks for claude, codex and agy. Type "aise <name>" to name a session, "aise" to see its ID
-                         also installs a skill. Run /aise-waiting, or $aise-waiting in codex, to fit the waiting-for-you rules
+aise setup               install hooks for claude, codex, agy, pi and omp. Type "aise <name>" to name a session, "aise" to see its ID
+                         also installs a skill. Run /aise-waiting, $aise-waiting in codex, or /skill:aise-waiting in pi and omp,
+                         to fit the waiting-for-you rules
                          agy may send names to the model. For private names, press n in aise
 aise setup --remove      remove what setup installed; run it before deleting aise
 aise asks [rules file]   print how sessions end, or try a file of waiting-for-you rules on them

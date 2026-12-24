@@ -12,8 +12,8 @@ import (
 )
 
 type Naming struct {
-	SessionID, TranscriptPath, Transcript, Name string
-	Pre, Initial                                bool
+	SessionID, SessionName, TranscriptPath, Transcript, Name string
+	Pre, Initial                                             bool
 }
 
 // CLI 一次只處理一個事件。設定有錯時讓 main 照常報錯，不先消耗 stdin。
@@ -21,7 +21,7 @@ var Pending *Naming
 var Language string
 
 func IsHookTool(name string) bool {
-	return name == "claude" || name == "codex" || name == "agy"
+	return name == "claude" || name == "codex" || name == "agy" || name == "pi" || name == "omp"
 }
 
 func init() {
@@ -42,6 +42,7 @@ func init() {
 
 type event struct {
 	SessionID          string `json:"session_id"`
+	SessionName        string `json:"session_name"` // 在工具裡取的名字，只有 pi 的擴充會給
 	Prompt             string `json:"prompt"`
 	TranscriptPath     string `json:"transcript_path"`
 	HookEventName      string
@@ -68,7 +69,7 @@ func ReadHook(cli string, in io.Reader) *Naming {
 	if !ok {
 		return nil
 	}
-	return &Naming{p.SessionID, p.TranscriptPath, p.Transcript, name, pre, p.InvocationNum == 0}
+	return &Naming{p.SessionID, p.SessionName, p.TranscriptPath, p.Transcript, name, pre, p.InvocationNum == 0}
 }
 
 // namePrompt 認出 "aise" 和 "aise 名字"。名字不會換行：多行訊息是在討論 aise，放行

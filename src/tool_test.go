@@ -546,6 +546,19 @@ func TestHook(t *testing.T) {
 	if code, msg := runHook(t, e, "codex", m{"session_id": "x2", "prompt": "aise"}); code != 2 || !strings.Contains(msg, "ID  x2") {
 		t.Fatalf("unnamed: %d %q", code, msg)
 	}
+	if code, msg := runHook(t, e, "pi", m{"session_id": "p9", "session_name": "用 /name 取的", "prompt": "aise"}); code != 2 || !strings.Contains(msg, "用 /name 取的") {
+		t.Fatalf("pi 查名字: %d %q", code, msg)
+	}
+	if code, msg := runHook(t, e, "pi", m{"session_id": "p9", "prompt": "aise  第四個 "}); code != 2 || msg != "第四個aise: 已命名：第四個\n" || NewHub(e.home).names["pi:p9"] != "第四個" {
+		t.Fatalf("pi 命名: %d %q", code, msg)
+	}
+	names := e.hub.namesPath()
+	saved := readFile(t, names)
+	must(t, os.WriteFile(names, []byte("{"), 0o600))
+	if code, msg := runHook(t, e, "pi", m{"session_id": "p9", "prompt": "aise 存不了"}); code != 2 || !strings.HasPrefix(msg, "aise: 命名失敗") {
+		t.Fatalf("pi 命名失敗時不能給名字: %d %q", code, msg)
+	}
+	must(t, os.WriteFile(names, []byte(saved), 0o600))
 	code, msg = runHook(t, e, "agy", m{"hook_event_name": "UserPromptSubmit", "session_id": "g9", "prompt": "aise 第三個"})
 	if want := `{"decision":"deny","reason":"aise: 已命名：第三個"}` + "\n"; code != 0 || msg != want || NewHub(e.home).names["agy:g9"] != "第三個" {
 		t.Fatalf("agy: %d %q", code, msg)

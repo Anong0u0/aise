@@ -26,7 +26,8 @@ import (
 
 // acpTool 是支援 ACP(Agent Client Protocol)的工具。有哪些對話問它的程式，內容直接讀它的對話檔：
 // ACP 的 session/load 是準備接續，有的工具會順手往對話檔寫東西，看一眼就變成剛剛用過。
-// 問一次要一兩秒，所以畫面只讀上次存的結果，ask 在背景問完再存
+// 問一次要一兩秒，所以畫面只讀上次存的結果，ask 在背景問完再存。
+// pi 不支援 ACP，有哪些對話改由 piSessions 翻檔案，其餘相同
 type acpTool struct {
 	home, cli string
 	acpSpec
@@ -57,6 +58,7 @@ type acpKnownTool struct {
 // acpKnown 有裝就自動列出。接續的參數 ACP 沒有規定，要一家一家查
 var acpKnown = []acpKnownTool{
 	{"omp", acpSpec{[]string{"omp", "acp"}, []string{"--resume={id}"}, "~/.omp/agent/sessions"}},
+	{"pi", acpSpec{[]string{"pi"}, []string{"--session", "{id}"}, "~/.pi/agent/sessions"}},
 	{"copilot", acpSpec{[]string{"copilot", "--acp"}, []string{"--resume={id}"}, "~/.copilot/session-state"}},
 	{"opencode", acpSpec{[]string{"opencode", "acp"}, []string{"--session", "{id}"}, ""}},
 	{"qwen", acpSpec{[]string{"qwen", "--acp"}, []string{"--resume", "{id}"}, "~/.qwen/projects"}},
@@ -118,6 +120,7 @@ type acpSession struct {
 	ID      string
 	Cwd     string
 	Title   string
+	Name    string `json:",omitempty"` // 在工具裡取的名字，目前只有 pi 有
 	Updated time.Time
 	Path    string
 	Mark    string // 對話檔讀到哪個版本
@@ -142,14 +145,18 @@ func (t *acpTool) count() int {
 }
 
 func (t *acpTool) sessions(sel selection, refresh bool) ([]Session, error) {
-	if sel.scope == namedSessions && len(sel.ids) == 0 {
+	if sel.scope == namedSessions && len(sel.ids) == 0 && t.cli != "pi" { // pi 的名字可能只寫在對話檔
 		return nil, nil
+	}
+	var failed error
+	if sel.scope == exportSessions {
+		failed = t.update(sel.ids)
 	}
 	if mark, rows := t.saved(); mark == "" || mark != t.mark || t.rules != sel.rules {
 		t.mark, t.rules = mark, sel.rules
 		t.list = make([]Session, 0, len(rows))
 		for _, a := range rows {
-			s := Session{Tool: t.cli, ID: a.ID, Cwd: a.Cwd, Title: a.Title, Updated: a.Updated, Path: a.Path,
+			s := Session{Tool: t.cli, ID: a.ID, Cwd: a.Cwd, Title: a.Title, Name: a.Name, Updated: a.Updated, Path: a.Path,
 				Talk: &talk{reply: reply{text: a.Reply.Text, at: a.Reply.At, state: a.State}}}
 			if len(a.Said) > 0 {
 				s.Talk.said = make([]said, len(a.Said))
@@ -164,7 +171,32 @@ func (t *acpTool) sessions(sel selection, refresh bool) ([]Session, error) {
 			t.list = append(t.list, s)
 		}
 	}
-	return t.list, nil
+	return t.list, failed
+}
+
+// update 給沒有背景查詢的 aise list、aise asks 用。pi 翻檔案很快，每次都更新；別家要啟動它的程式，
+// 上次問過以後又命名、而且命名的對話不在清單裡的時候才問
+func (t *acpTool) update(named []string) error {
+	if t.cli != "pi" {
+		_, rows := t.saved()
+		missing := slices.ContainsFunc(named, func(id string) bool {
+			return !slices.ContainsFunc(rows, func(a acpSession) bool { return a.ID == id })
+		})
+		names, err := os.Stat((&Hub{home: t.home}).namesPath())
+		asked, _ := os.Stat(t.savedPath())
+		if !missing || err != nil || asked != nil && !asked.ModTime().Before(names.ModTime()) {
+			return nil
+		}
+	}
+	changed, err := t.ask()
+	if err == errNoTool || err == errNoList {
+		return nil
+	}
+	if err == nil && !changed && t.cli != "pi" { // 對話已經刪掉的，記下問過了
+		now := time.Now()
+		os.Chtimes(t.savedPath(), now, now)
+	}
+	return err
 }
 
 // 清單和背景查詢共用同一份唯讀資料。存檔未變就不重解整份訊息。
@@ -235,7 +267,7 @@ func (t *acpTool) ask() (changed bool, err error) {
 }
 
 func sameACP(a, b acpSession) bool {
-	return a.ID == b.ID && a.Cwd == b.Cwd && a.Title == b.Title && a.Updated == b.Updated &&
+	return a.ID == b.ID && a.Cwd == b.Cwd && a.Title == b.Title && a.Name == b.Name && a.Updated == b.Updated &&
 		a.Path == b.Path && a.Mark == b.Mark && a.Reply == b.Reply && a.State == b.State &&
 		(a.Said == nil) == (b.Said == nil) && slices.Equal(a.Said, b.Said)
 }
@@ -270,6 +302,9 @@ func (e acpError) Error() string { return tr(e.zh, e.en) }
 
 // fetch 用 ACP 問有哪些對話：標準輸入輸出上，一行一個 JSON-RPC
 func (t *acpTool) fetch() ([]acpSession, error) {
+	if t.cli == "pi" && t.known {
+		return piSessions(untilde(t.home, t.Files)), nil
+	}
 	const patience = 30 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), patience)
 	defer cancel()
@@ -436,19 +471,33 @@ func (t *acpTool) readFiles(list []acpSession) {
 	for _, a := range list {
 		ids[a.ID] = true
 	}
-	files := transcripts(untilde(t.home, t.Files), ids, &t.project)
+	var files map[string]string
+	if t.cli != "pi" { // piSessions 已經填好
+		files = transcripts(untilde(t.home, t.Files), ids, &t.project)
+	}
 	wg.Wait()
 	parallel(len(list), func(i int) {
 		a := &list[i]
-		if a.Path = files[a.ID]; a.Path == "" {
+		if a.Path == "" {
+			a.Path = files[a.ID]
+		}
+		if a.Path == "" {
 			a.State = replyUnread
 			return
 		}
 		a.Mark = fileMark(a.Path)
 		if o := old[a.ID]; o != nil && o.Path == a.Path && o.Mark == a.Mark {
-			a.Said, a.Reply, a.State = o.Said, o.Reply, o.State
+			a.Said, a.Reply, a.State, a.Name = o.Said, o.Reply, o.State, o.Name
 		} else {
-			a.readFile()
+			a.readFile(t.cli == "pi")
+		}
+		if t.cli == "pi" { // 檔案開頭只有開始的時間，改成最後說話的時間
+			if n := len(a.Said); n > 0 && a.Said[n-1].At.After(a.Updated) {
+				a.Updated = a.Said[n-1].At
+			}
+			if a.Reply.At.After(a.Updated) {
+				a.Updated = a.Reply.At
+			}
 		}
 		if a.Title == "" && len(a.Said) > 0 {
 			a.Title = a.Said[0].Text
@@ -625,7 +674,7 @@ func readHead(path string, buf []byte) (head []byte, ok bool) {
 	return buf[:n], err == nil || err == io.EOF || err == io.ErrUnexpectedEOF
 }
 
-func (a *acpSession) readFile() {
+func (a *acpSession) readFile(pi bool) {
 	f, err := os.Open(a.Path)
 	if err != nil {
 		a.State = replyUnread
@@ -642,6 +691,9 @@ func (a *acpSession) readFile() {
 			continue
 		}
 		if line := readACPLine(l); line.user {
+			if pi {
+				line.text = piSaid(line.text)
+			}
 			if text := tidySaid(line.text); isMessage(text) {
 				a.Said = append(a.Said, acpSaid{line.at, text})
 			}
@@ -654,6 +706,9 @@ func (a *acpSession) readFile() {
 	}
 	r := (replyJob{by: acpSpeaker{}, last: last}).scan(f, st.Size(), nil)
 	a.Reply, a.State = acpSaid{r.at, r.text}, r.state
+	if pi {
+		a.Name = piName(a.Path)
+	}
 }
 
 type acpLine struct {

@@ -19,10 +19,10 @@ import (
 	"github.com/pelletier/go-toml/v2/unstable"
 )
 
-//go:embed agy-plugins all:claude-plugin skills
+//go:embed agy-plugins all:claude-plugin omp-extension pi-extension skills
 var plugins embed.FS
 
-// setupTools 替有裝的 claude、codex、agy 裝好命名用的 hook 和調整「在等你回」的 skill，每個帳號的資料夾都裝；裝過的不動
+// setupTools 替有裝的 claude、codex、agy、pi、omp 裝好命名用的 hook 和調整「在等你回」的 skill，每個帳號的資料夾都裝；裝過的不動
 func setupTools(home string, out io.Writer) error {
 	exe, err := exec.LookPath("aise")
 	if err != nil {
@@ -54,7 +54,7 @@ func setupTools(home string, out io.Writer) error {
 	skill := func(dir string) {
 		path := filepath.Join(dir, "skills", "aise-waiting")
 		changed, err := writePlugin("skills/aise-waiting", path, bin)
-		report("skill", path, changed, err, tr("裝好了，? 標不準時輸入 /aise-waiting 調整，codex 是 $aise-waiting", "installed. If the ? marks are off, run /aise-waiting, or $aise-waiting in codex"))
+		report("skill", path, changed, err, tr("裝好了，? 標不準時輸入 /aise-waiting 調整，codex 是 $aise-waiting，pi 和 omp 是 /skill:aise-waiting", "installed. If the ? marks are off, run /aise-waiting, $aise-waiting in codex, or /skill:aise-waiting in pi and omp"))
 	}
 	for _, dir := range hub.dirs["claude"] {
 		if _, err := os.Stat(dir); err != nil {
@@ -86,13 +86,27 @@ func setupTools(home string, out io.Writer) error {
 		changed, err := writePlugin("agy-plugins", dir, bin)
 		report("agy", dir, changed, err, tr("裝好了，命名句可能送給模型，要保密請在 aise 按 n", "installed; names may reach the model, so press n in aise for private names"))
 	}
-	if shared { // codex 和 agy 都讀這裡
+	for _, name := range []string{"pi", "omp"} {
+		if !isDir(filepath.Join(home, "."+name, "agent")) {
+			continue
+		}
+		shared = true
+		path := extensionPath(home, name)
+		changed, err := writePlugin(name+"-extension", path, bin)
+		report(name, path, changed, err, fmt.Sprintf(tr("裝好了，重開 %s 後生效", "installed. Restart %s to turn it on"), name))
+	}
+	if shared { // codex、agy、pi、omp 都讀這裡
 		skill(filepath.Join(home, ".agents"))
 	}
 	if !found {
-		return errors.New(tr("找不到 claude、codex 或 agy，什麼都沒裝", "no claude, codex or agy found; nothing installed"))
+		return errors.New(tr("找不到 claude、codex、agy、pi 或 omp，什麼都沒裝", "no claude, codex, agy, pi or omp found; nothing installed"))
 	}
 	return failed
+}
+
+// extensionPath 是 pi、omp 放 aise 擴充的地方，那裡的會自動載入
+func extensionPath(home, tool string) string {
+	return filepath.Join(home, "."+tool, "agent/extensions/aise")
 }
 
 // claudeKeeps 是 claude 把沒用的對話留幾天，沒設就是 30
@@ -114,7 +128,8 @@ func writePlugin(src, dir, bin string) (changed bool, err error) {
 		`"aise hook claude"`, quote(hookCommand("claude", bin)),
 		`"aise hook agy"`, quote(hookCommand("agy", bin)),
 		`"command": "aise"`, `"command": `+quote(bin),
-		`['aise',`, `[`+quote(bin)+`,`)
+		`['aise',`, `[`+quote(bin)+`,`,
+		`spawnSync("aise",`, `spawnSync(`+quote(bin)+`,`)
 	err = fs.WalkDir(plugins, src, func(p string, e fs.DirEntry, err error) error {
 		if err != nil || e.IsDir() {
 			return err
